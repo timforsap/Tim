@@ -7,6 +7,7 @@ import * as db from './lib/store.js';
 import { presence, STATUS_LABEL } from './lib/presence.js';
 import { generateReply, lifeTick, maybeSummarize } from './lib/brain.js';
 import { VOICE_DIR } from './lib/voice.js';
+import { imageGenEnabled, hasRef, generateRefCandidates, listRefCandidates, pickRef, REF_DIR } from './lib/photos.js';
 import { hkNow } from './lib/time.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
@@ -17,6 +18,7 @@ app.use(express.static('public'));
 app.use('/media/photos', express.static(db.PHOTO_DIR));
 app.use('/media/uploads', express.static(db.UPLOAD_DIR));
 app.use('/media/voice', express.static(VOICE_DIR));
+app.use('/media/refs', express.static(REF_DIR));
 
 const rand = (a, b) => a + Math.random() * (b - a);
 let lastError = null;
@@ -52,7 +54,8 @@ app.get('/api/state', (req, res) => {
     now: Date.now(),
     user: s.user,
     activeChar: s.activeChar,
-    imageGen: !!process.env.IMAGE_GEN_URL,
+    imageGen: imageGenEnabled(),
+    refsEnabled: !!process.env.WAVESPEED_API_KEY,
     lastError,
     characters: CHARACTERS.map((c) => {
       const st = s.characters[c.id];
@@ -257,6 +260,35 @@ app.post('/api/chat/:id/feedback', (req, res) => {
   res.json({ ok: true });
 });
 
+// ── 定妝照 ───────────────────────────────────────────
+app.get('/api/chat/:id/refs', (req, res) => {
+  const c = charOr404(req, res);
+  if (!c) return;
+  res.json({ current: hasRef(c.id) ? `/media/refs/${c.id}.jpg?t=${Date.now()}` : null, candidates: listRefCandidates(c.id).map((f) => ({ file: f, url: `/media/refs/candidates/${f}` })) });
+});
+
+app.post('/api/chat/:id/refs/generate', async (req, res) => {
+  const c = charOr404(req, res);
+  if (!c) return;
+  try {
+    const files = await generateRefCandidates(c, Math.max(1, Math.min(4, Number(req.body?.n) || 4)));
+    res.json({ files });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/chat/:id/refs/pick', (req, res) => {
+  const c = charOr404(req, res);
+  if (!c) return;
+  try {
+    pickRef(c.id, String(req.body?.file || ''));
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
 // ── 備份 ─────────────────────────────────────────────
 app.get('/api/export', (req, res) => {
   const name = `pengyou-backup-${hkNow().date}.json`;
@@ -411,5 +443,6 @@ const PORT = Number(process.env.PORT || 3000);
 app.listen(PORT, () => {
   console.log(`朋友 App 開咗：http://localhost:${PORT}`);
   if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) console.log('提示：未見 ANTHROPIC_API_KEY；如果用 `ant auth login` 登入咗都得。');
-  if (!process.env.IMAGE_GEN_URL) console.log('提示：未設定 IMAGE_GEN_URL，角色嘅相會以「相片描述卡」顯示。');
+  if (process.env.WAVESPEED_API_KEY) console.log('相片：用 WaveSpeed 生成（喺每個角色設定揀定妝照，張臉先會穩定）。');
+  else if (!process.env.IMAGE_GEN_URL) console.log('提示：未設定 WAVESPEED_API_KEY 或者 IMAGE_GEN_URL，角色嘅相會以「相片描述卡」顯示。');
 });

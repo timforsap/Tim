@@ -77,14 +77,23 @@ npm start               # http://localhost:3000
 用手機開：同一個 Wi-Fi 下開 `http://<你部電腦 IP>:3000`。數據存喺 `data/store.json`（已 gitignore）。
 
 ### 相片生成器（可選）
+Claude 本身唔畫圖，要喺 `.env` 揀一個生成器：
 
-Claude 本身唔畫圖。喺 `.env` 設定 `IMAGE_GEN_URL` 指向任何圖片生成 endpoint（例如本地 Stable Diffusion／ComfyUI 包一層），server 會 POST：
+**WaveSpeed（建議）**
+- 填 `WAVESPEED_API_KEY`（喺 https://wavespeed.ai/accesskey 攞）。
+- 預設依次試：GPT Image 2.6 Flare → GPT Image 2.5 Flare → GPT Image 2 → Seedream 5.5。邊個出錯、拒絕或者逾時，就自動試下一個。
+- 想改次序，用 `WAVESPEED_MODELS`（逗號分隔）。
+- **定妝照**：喺每個角色嘅 ⚙️ 設定撳「生 4 張候選」，揀一張。
+  - 之後佢出樣嘅相都會跟住呢張臉畫，次次都似同一個人。
+  - 唔出樣嘅相（食物、景、手）唔帶參考相，等模型唔會畫埋張臉。
+  - 未揀定妝照之前，每張相個樣都會唔同。
 
-```json
-{ "prompt": "...identity sheet 放最前...", "negative_prompt": "...", "width": 768, "height": 1024 }
-```
+**自訂 endpoint**
+- 填 `IMAGE_GEN_URL`，例如本地 Stable Diffusion WebUI：`http://localhost:7860/sdapi/v1/txt2img`。
+- server 會 POST `{ "prompt", "negative_prompt", "width": 768, "height": 1024 }`。
+- 接受嘅回應：直接回傳圖片，或者 JSON 入面 `images[0]`、`b64`、`image`、`b64_json`、`data[0].b64_json`、`url` 其中一個。
 
-回傳圖片 bytes，或者 JSON `{ "b64": ... }`／`{ "url": ... }` 都得。未設定嘅話，相會以「相片描述卡」顯示（完整 prompt 已存低）。
+兩樣都冇：相片以「相片描述卡」顯示。claude.ai 版冇得生圖。
 
 ### 語音池（可選）
 

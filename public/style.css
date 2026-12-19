@@ -158,3 +158,9 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 .card.mem .due { font-size: 11px; color: #e0b252; }
 .mem button.on { filter: none; opacity: 1; }
 .mem [data-pin]:not(.on) { opacity: .35; }
+
+.refgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0; }
+.refgrid img { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 8px; cursor: pointer; border: 2px solid transparent; }
+.refgrid img:hover { border-color: var(--accent, #5bb89a); }
+.refnow { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.refnow img { width: 72px; aspect-ratio: 3/4; object-fit: cover; border-radius: 8px; }

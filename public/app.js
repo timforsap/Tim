@@ -388,6 +388,27 @@ function openFeedback(m) {
   }));
 }
 
+async function loadRefs(c, box) {
+  const r = await api(`/api/chat/${c.id}/refs`);
+  box.innerHTML = `${r.current ? `<div class="refnow"><img src="${r.current}" alt="而家嘅定妝照"><span>而家用緊呢張</span></div>` : '<p>未揀。未揀之前每張相個樣都會唔同。</p>'}
+    ${r.candidates.length ? `<p>撳一張揀做定妝照：</p><div class="refgrid">${r.candidates.map((x) => `<img src="${x.url}" data-file="${esc(x.file)}" alt="候選">`).join('')}</div>` : ''}
+    <button class="btn ghost" id="refGen" type="button">生 4 張候選（WaveSpeed 會收費）</button>`;
+  box.querySelector('#refGen').onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = '生緊…（大約半分鐘）';
+    try {
+      await api(`/api/chat/${c.id}/refs/generate`, { method: 'POST', body: { n: 4 } });
+    } catch (err) {
+      alert('生唔到：' + err.message);
+    }
+    loadRefs(c, box);
+  };
+  box.querySelectorAll('[data-file]').forEach((img) => (img.onclick = async () => {
+    await api(`/api/chat/${c.id}/refs/pick`, { method: 'POST', body: { file: img.dataset.file } });
+    loadRefs(c, box);
+  }));
+}
+
 function openSettings() {
   const c = charOf(S.active);
   const s = c.settings;
@@ -401,6 +422,7 @@ function openSettings() {
     <div class="toggle"><div>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。</small></div><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></div>
     ${c.hasVoice ? `<div class="toggle"><div>語音<small>佢會喺啱嘅時候 send 預錄語音</small></div><input type="checkbox" id="setVoice" ${s.voice ? 'checked' : ''}></div>` : `<div class="toggle"><div>語音<small>文字＋相（廣東話角色冇語音）</small></div><span class="s">—</span></div>`}
     <div style="margin-top:14px"><button class="btn" id="saveChar">儲存</button></div>
+    ${S.state.refsEnabled ? `<h3>定妝照（佢嘅相會跟住呢張臉）</h3><div id="refBox" class="note">載入緊…</div>` : ''}
     <h3>關於你（六個角色都知道）</h3>
     <div class="field"><label>你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
     <div class="field"><label>你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
@@ -422,6 +444,7 @@ function openSettings() {
     await refreshState();
     body.querySelector('#saveChar').textContent = '已儲存 ✓';
   };
+  if (S.state.refsEnabled) loadRefs(c, body.querySelector('#refBox'));
   body.querySelector('#importBtn').onclick = () => body.querySelector('#importFile').click();
   body.querySelector('#importFile').onchange = async (e) => {
     const f = e.target.files[0];
