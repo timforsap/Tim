@@ -29,6 +29,12 @@ export function freshCharacter(c) {
     pending: null,
     lastProactiveAt: now,
     lastSeenAt: now,
+    metAt: now,
+    rituals: {},
+    occasions: {},
+    lowPoint: null,
+    lastLowPointEnd: null,
+    leftOnRead: null,
     msgCount: 0,
     settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false },
   };
@@ -100,6 +106,7 @@ export class Store {
         continue;
       }
       this.chars[c.id] = migrateChar(c, clone(st));
+      if (st.metAt === undefined) this.chars[c.id].metAt = docs[`msgs.${c.id}.0`]?.items?.[0]?.ts || Date.now(); // 舊數據：用第一個訊息做開始日
       const count = this.chars[c.id].msgCount || 0;
       const last = Math.max(0, Math.floor((count - 1) / CHUNK));
       const first = Math.max(0, last - 1);

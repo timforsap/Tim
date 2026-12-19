@@ -286,6 +286,7 @@ async function openAlbum(tab = 'photos') {
     if (!S.state.imageGen) body += `<p class="note">未接駁相片生成器（IMAGE_GEN_URL），所以相片以描述卡顯示；每張相嘅完整生成 prompt（identity sheet 放最前）已經儲存，接駁之後新相就會出圖。</p>`;
   } else {
     const L = r.life;
+    if (L.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(L.lowPoint.title)}</div><div class="s">第 ${L.lowPoint.day}/${L.lowPoint.days} 日</div></div>`;
     body += `<h3>今日</h3>${L.today ? `<div class="card"><div class="t">${esc(L.today.plan)}</div><div class="s">精力 ${L.today.energy}/10</div>${(L.today.events || []).map((e) => `<div class="s">· ${esc(e)}</div>`).join('')}</div>` : '<div class="empty">今日狀態未生成（佢醒咗之後會有）</div>'}`;
     body += `<h3>進行中嘅事</h3>${L.threads
       .filter((t) => t.status === 'active')
@@ -294,7 +295,8 @@ async function openAlbum(tab = 'photos') {
     if (L.resolved.length) body += `<h3>已經完結</h3>${L.resolved.map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="s">${esc(t.outcome)}（${esc(t.date)}）</div></div>`).join('')}`;
     body += `<h3>佢嘅圈子</h3><div class="circle">${L.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
     if (L.revealedSecrets.length) body += `<h3>佢同你講過嘅心事</h3>${L.revealedSecrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
-    if (L.insideJokes.length) body += `<h3>你哋嘅笑話／儀式</h3>${L.insideJokes.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+    if (L.rituals?.length) body += `<h3>你哋嘅習慣</h3>${L.rituals.map((r) => `<div class="card"><div class="t">${esc(r.title)} <span class="s">${esc(r.status)}${r.answered === false ? ' · 上次你冇回應' : ''}</span></div><div class="s">${esc(r.desc)}</div></div>`).join('')}`;
+    if (L.insideJokes.length) body += `<h3>你哋嘅笑話</h3>${L.insideJokes.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
     body += `<h3>佢嘅日記</h3>${
       L.diaryUnlocked ? (L.diary.length ? L.diary.map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : `<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>`
     }`;

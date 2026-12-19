@@ -148,3 +148,4 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 
 .viewer { position: fixed; inset: 0; background: rgba(0,0,0,.9); z-index: 40; display: grid; place-items: center; }
 .viewer img { max-width: 94vw; max-height: 94vh; border-radius: 8px; }
+.card.low { border-left: 3px solid #d9a066; }

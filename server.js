@@ -8,6 +8,7 @@ import { presence, STATUS_LABEL } from './lib/presence.js';
 import { generateReply, lifeTick, maybeSummarize } from './lib/brain.js';
 import { VOICE_DIR } from './lib/voice.js';
 import { hkNow } from './lib/time.js';
+import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
 
 db.load();
 const app = express();
@@ -141,7 +142,7 @@ function schedulePending(c, st, now) {
   else if (p.status === 'busy') {
     next = Math.random() < (c.busyReplyChance ?? 0.25) ? { mode: 'reply', dueAt: now + rand(20000, 180000) } : { mode: 'wake', dueAt: now + rand(8, 40) * 60000 };
   } else next = { mode: 'wake', dueAt: null }; // 瞓醒先睇
-  if (!st.pending) st.pending = { ...next, attempts: 0 };
+  if (!st.pending || st.pending.mode === 'followup') st.pending = { ...next, attempts: 0 }; // 用戶再 send：已讀不回嘅跟進改為正常覆
   else if (st.pending.dueAt == null || (next.dueAt != null && next.dueAt < st.pending.dueAt)) st.pending = { ...st.pending, ...next };
 }
 
@@ -226,6 +227,8 @@ app.get('/api/chat/:id/album', (req, res) => {
       diary: diaryUnlocked ? st.life.diary.slice(-14).reverse() : [],
       revealedSecrets: st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean),
       insideJokes: st.insideJokes.slice(-10),
+      rituals: ritualSummary(c, st, st.messages.slice(-200)),
+      lowPoint: st.lowPoint,
     },
   });
 });
@@ -295,6 +298,17 @@ function proactiveDue(c, st, p, now) {
   return Math.random() < 1 / 25; // 每分鐘檢查一次，合資格之後平均 ~25 分鐘內出現
 }
 
+// 儀式、生日、紀念日：喺時段內優先過一般主動訊息
+function specialDue(c, st, p, now, user) {
+  if (p.status === 'asleep' || p.status === 'busy') return null;
+  const last = st.messages[st.messages.length - 1];
+  if (last && now - Math.max(last.ts, last.deliverAt || 0) < 20 * 60000) return null;
+  const lastUser = [...st.messages].reverse().find((m) => m.role === 'user');
+  const lastProactive = [...st.messages].reverse().find((m) => m.proactive);
+  if (lastProactive && (!lastUser || lastUser.ts < lastProactive.ts) && now - lastProactive.ts < 6 * 3600000) return null;
+  return dueSpecial(c, st, user, st.messages.slice(-120), now);
+}
+
 let tickCount = 0;
 const tickFailedAt = {};
 async function worker() {
@@ -334,10 +348,12 @@ async function worker() {
       continue;
     }
 
-    if (tickCount % 20 === 0 && proactiveDue(c, st, p, now)) {
+    const special = tickCount % 20 === 0 ? specialDue(c, st, p, now, s.user) : null;
+    if (special || (tickCount % 20 === 0 && proactiveDue(c, st, p, now))) {
       const before = st.messages.length;
       st.lastProactiveAt = now;
-      run(key, () => generateReply(c.id, 'proactive'))
+      run(key, () => generateReply(c.id, 'proactive', { seed: special?.seed }))
+        .then(() => markSpecialDone(st, special))
         .then(() => {
           for (const m of st.messages.slice(before)) if (m.role === 'char') m.proactive = true;
           db.save();

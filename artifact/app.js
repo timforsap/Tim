@@ -4,6 +4,7 @@ import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
+import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
 
 {
   const $ = (s) => document.querySelector(s);
@@ -157,7 +158,8 @@ import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
     if (p.status === 'online') next = { mode: 'reply', dueAt: now + rand(1500, 4000) };
     else if (p.status === 'busy') next = Math.random() < (c.busyReplyChance ?? 0.25) ? { mode: 'reply', dueAt: now + rand(20000, 120000) } : { mode: 'wake', dueAt: now + rand(8, 40) * 60000 };
     else next = { mode: 'wake', dueAt: null };
-    if (!st.pending || st.pending.dueAt == null || (next.dueAt != null && next.dueAt < st.pending.dueAt)) st.pending = { ...(st.pending || {}), ...next };
+    if (!st.pending || st.pending.mode === 'followup') st.pending = next; // 用戶再 send：已讀不回嘅跟進改為正常覆
+    else if (st.pending.dueAt == null || (next.dueAt != null && next.dueAt < st.pending.dueAt)) st.pending = { ...st.pending, ...next };
   }
 
   function proactiveDue(c, st) {
@@ -173,6 +175,21 @@ import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
     if (lastPro && (!lastUser || lastUser.ts < lastPro.ts)) return false; // 唔會連續 send 冇回應嘅主動訊息
     if (!msgs.some((m) => m.role === 'user')) return false; // 未傾過就唔好急住搵
     return true;
+  }
+
+  // 儀式、生日、紀念日：喺時段內，app 開住就會出現
+  function specialDue(c, st) {
+    const p = presence(c, st);
+    if (p.status !== 'online' || st.pending) return null;
+    const msgs = store.msgs[c.id];
+    if (!msgs.some((m) => m.role === 'user')) return null;
+    const now = Date.now();
+    const last = msgs[msgs.length - 1];
+    if (last && now - last.deliverAt < 20 * 60000) return null;
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+    const lastPro = [...msgs].reverse().find((m) => m.proactive);
+    if (lastPro && (!lastUser || lastUser.ts < lastPro.ts) && now - lastPro.ts < 6 * 3600000) return null;
+    return dueSpecial(c, st, store.user, msgs.slice(-120), now);
   }
 
   function handleError(e, id) {
@@ -202,11 +219,13 @@ import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
     }
 
     let mode = null;
+    let special = null;
     if (st.pending) {
       const ready = p.status !== 'asleep' && (st.pending.dueAt == null || st.pending.dueAt <= Date.now());
       if (ready) mode = st.pending.mode;
       else if (st.pending.dueAt) armTimer(id, st.pending.dueAt - Date.now());
-    } else if (open && proactiveDue(c, st)) mode = 'proactive';
+    } else if ((special = specialDue(c, st))) mode = 'proactive';
+    else if (open && proactiveDue(c, st)) mode = 'proactive';
     if (!mode) return;
 
     const pend = st.pending;
@@ -214,7 +233,8 @@ import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
     S.busy.add(id);
     const images = S.images[id];
     try {
-      await generateReply(store, id, mode, images);
+      await generateReply(store, id, mode, images, { seed: special?.seed });
+      if (special) { markSpecialDone(st, special); store.saveChar(id); }
       delete S.images[id];
       S.error = null;
       S.retry = null;
@@ -312,13 +332,16 @@ import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
       body += '<p class="note">claude.ai 版本冇圖片生成器，所以佢 send 嘅相以「相片描述」顯示。</p>';
     } else {
       const L = st.life;
+      if (st.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(st.lowPoint.title)}</div><div class="s">第 ${st.lowPoint.day}/${st.lowPoint.days} 日</div></div>`;
       body += `<h3>今日</h3>${L.today ? `<div class="card"><div class="t">${esc(L.today.plan)}</div><div class="s">精力 ${L.today.energy}/10</div>${L.today.events.map((e) => `<div class="s">· ${esc(e)}</div>`).join('')}</div>` : '<div class="empty">今日狀態未生成（同佢傾過、佢醒咗之後會有）</div>'}`;
       body += `<h3>進行中嘅事</h3>${L.threads.filter((t) => t.status === 'active').map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="bar"><i style="width:${t.progress * 10}%"></i></div><div class="s">${esc(t.log[t.log.length - 1])}</div></div>`).join('')}`;
       if (L.resolved.length) body += `<h3>已經完結</h3>${L.resolved.slice().reverse().map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="s">${esc(t.outcome)}（${esc(t.date)}）</div></div>`).join('')}`;
       body += `<h3>佢嘅圈子</h3><div class="circle">${L.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
       const secrets = st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean);
       if (secrets.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
-      if (st.insideJokes.length) body += `<h3>你哋嘅笑話／儀式</h3>${st.insideJokes.slice(-10).map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+      const rits = ritualSummary(c, st, store.msgs[c.id].slice(-200));
+      if (rits.length) body += `<h3>你哋嘅習慣</h3>${rits.map((r) => `<div class="card"><div class="t">${esc(r.title)} <span class="s">${esc(r.status)}${r.answered === false ? ' · 上次你冇回應' : ''}</span></div><div class="s">${esc(r.desc)}</div></div>`).join('')}`;
+      if (st.insideJokes.length) body += `<h3>你哋嘅笑話</h3>${st.insideJokes.slice(-10).map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
       body += `<h3>佢嘅日記</h3>${st.affinity >= 60 ? (L.diary.length ? L.diary.slice(-14).reverse().map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : '<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>'}`;
     }
     openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
@@ -373,7 +396,7 @@ import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
       <h3>關於你（六個角色都知道）</h3>
       <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
       <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
-      <div class="field"><label for="uBday">生日（可選）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
+      <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
       <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>`;
     openSheet(`${s.displayName} · 設定`, html);
     const body = $('#sheetBody');
@@ -471,7 +494,7 @@ import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
     setInterval(tick, 400);
     setInterval(renderSwitcher, 5000);
     // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
-    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending) process(c.id, {}); }, 60000);
+    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
   }
   main();
 }

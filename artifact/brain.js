@@ -5,6 +5,7 @@ import { retrieve, addMemory } from './lib/memory.js';
 import { personaBlock, dynamicBlock } from './lib/prompt.js';
 import { hkNow } from './lib/time.js';
 import { uid8 } from './store.js';
+import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 
 const WINDOW = 72;
 const MEMORY_BUDGET = 48;
@@ -39,6 +40,9 @@ function describe(m, name, byId) {
 
 const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式：
 {
+  "left_on_read": false（只有動態段落寫咗「已讀不回（今次可選）」先可以 true，true 時 bubbles 要係 []）,
+  "followup_minutes": 0（left_on_read 時填 60–480）,
+  "left_on_read_reason": "",
   "read_delay_seconds": 整數 2–90（睇到之後幾耐先開始打字）,
   "reaction": "對用戶最後一個訊息加嘅 emoji，大部分時候留空字串",
   "bubbles": [
@@ -55,7 +59,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
 }
 呢個版本冇語音：唔好用 kind "voice"。`;
 
-export async function generateReply(store, charId, mode, images) {
+export async function generateReply(store, charId, mode, images, extra = {}) {
   const sample = await getSample();
   if (!sample) throw { code: 'not_granted' };
   const c = CHAR_BY_ID[charId];
@@ -70,13 +74,14 @@ export async function generateReply(store, charId, mode, images) {
   const gapMs = mode === 'proactive' ? Date.now() - (lastAny?.ts || Date.now()) : prev ? Date.now() - prev.ts : null;
   const memories = retrieve(st, msgs.slice(-12).map((m) => m.text || m.photoDesc || '').join(' '), MEMORY_BUDGET);
 
+  const allowLeave = leaveOnReadAllowed(c, st, store.user, mode, msgs);
   const prompt = [
     '你而家扮演以下角色，同用戶喺手機 messaging app 傾偈。全程保持角色。',
     personaBlock(c, { voice: false }),
-    dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs }),
+    dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave }),
     `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}`,
     images?.length ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : '',
-    mode === 'proactive' ? '而家冇新訊息，輪到你主動 send。' : '而家覆用戶。',
+    mode === 'proactive' ? '而家冇新訊息，輪到你主動 send。' : mode === 'followup' ? '你之前已讀未覆，而家返嚟講。' : '而家覆用戶。',
     REPLY_FORMAT,
   ]
     .filter(Boolean)
@@ -85,11 +90,12 @@ export async function generateReply(store, charId, mode, images) {
   const start = Date.now();
   const out = await sample.json(prompt, { cache: false, modelTier: 'default', ...(images?.length ? { images } : {}) });
   if (!out || typeof out !== 'object' || !Array.isArray(out.bubbles)) throw { code: 'invalid_json' };
-  return applyReply(store, c, st, out, { mode, lastUser, start });
+  return applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs });
 }
 
-function applyReply(store, c, st, out, { mode, lastUser, start }) {
+function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs }) {
   const now = Date.now();
+  const leave = allowLeave && out.left_on_read === true;
   const all = store.msgs[c.id];
   const changed = [];
   const readAt = mode === 'proactive' ? now : Math.max(now, start + clamp(out.read_delay_seconds, 1, 90) * 1000);
@@ -111,7 +117,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start }) {
 
   let t = readAt;
   let count = 0;
-  for (const b of out.bubbles.slice(0, 6)) {
+  for (const b of leave ? [] : out.bubbles.slice(0, maxBubbles(msgs, mode))) {
     const text = str(b?.text).trim();
     let kind = ['text', 'photo', 'sticker'].includes(b?.kind) ? b.kind : 'text';
     const m = { role: 'char', type: 'text', text, reactions: [] };
@@ -158,6 +164,11 @@ function applyReply(store, c, st, out, { mode, lastUser, start }) {
   if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && st.affinity >= c.inner.secrets[si].minAffinity) st.revealedSecrets.push(si);
   if (out.inside_joke) st.insideJokes.push(str(out.inside_joke));
   if (mode === 'proactive') st.lastProactiveAt = now;
+  if (leave) {
+    // 已讀不回：隔一陣先返嚟講
+    st.leftOnRead = { at: readAt, reason: str(out.left_on_read_reason), resolved: false };
+    st.pending = { mode: 'followup', dueAt: readAt + clamp(out.followup_minutes, 45, 480) * 60000 };
+  } else if (count && st.leftOnRead && !st.leftOnRead.resolved) st.leftOnRead.resolved = true;
 
   store.saveChar(c.id);
   store.saveMessages(c.id, changed);
@@ -173,6 +184,10 @@ export async function lifeTick(store, charId) {
   const hk = hkNow();
   const active = st.life.threads.filter((t) => t.status === 'active');
   const recent = store.msgs[charId].slice(-30).map((m) => `${m.role === 'user' ? '用戶' : c.name}：${m.text || m.photoDesc || ''}`).join('\n');
+  const low = advanceLowPoint(c, st, hk);
+  if (low?.ended) addMemory(st, { text: `我早排「${low.ended.title}」，而家好返`, category: 'my_life', importance: 3 }, uid8);
+  if (low?.started) addMemory(st, { text: `我開始「${low.started.title}」：${low.started.desc}`, category: 'my_life', importance: 3 }, uid8);
+  const occ = occasionNotes(c, st, store.user, hk);
   const prompt = `你係以下角色。真實時間過咗，你嘅生活繼續行。
 ${personaBlock(c, { voice: false })}
 
@@ -182,7 +197,7 @@ ${personaBlock(c, { voice: false })}
 故事線：
 ${active.map((t) => `- 「${t.title}」進度 ${t.progress}/10 張力 ${t.tension}/10：${t.log.slice(-4).join(' → ')}${t.userAdvice.length ? `｜用戶建議：${t.userAdvice.slice(-3).join('；')}` : ''}`).join('\n')}
 上次心情：${st.mood.label}（${st.mood.cause}）
-最近同用戶傾過（節錄）：
+${low ? `你嘅狀態：${low.text}\n` : ''}${occ ? `${occ}\n` : ''}最近同用戶傾過（節錄）：
 ${recent || '（冇）'}
 
 淨係回覆一個 JSON object：
