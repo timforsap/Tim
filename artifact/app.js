@@ -71,10 +71,25 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const m = $('#meters');
     m.hidden = v.st.settings.realism;
     if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc(stageFor(v.st.affinity).label)} · ${esc(v.st.mood.label)}</div>`;
-    const chips = $('#chips');
-    chips.hidden = v.st.settings.realism;
-    if (!v.st.settings.realism) chips.innerHTML = ['你今日點呀？', '食咗飯未？', 'send 張相嚟睇吓', '我今晚 on-call 😩', '早啲瞓啦'].map((x) => `<button type="button">${esc(x)}</button>`).join('');
+    if (S.chipsFor !== c.id) { S.chipsOpen = !v.st.settings.realism; S.chipsFor = c.id; renderChips(); }
     $('#input').placeholder = v.pres.status === 'asleep' ? '佢瞓咗，醒咗先會睇…' : '打字…';
+  }
+
+  // 快捷句：💬 掣開／收；開咗「曖昧玩笑」就會有曖昧句
+  const NORMAL_LINES = ['你今日點呀？', 'send 張相嚟睇吓', '影張 selfie 嚟', '我今晚 on-call 😩', '收工啦！', '你而家做緊咩？', '早啲瞓啦'];
+  const FLIRT_LINES = ['掛住你呀', '想見你喎', '你今日係咪特別靚？', 'send 張靚相嚟獎勵我吖', '如果你喺我隔籬就好啦', '你係咪偷偷鍾意我 😏', '今晚發夢記得夢見我', '你笑起上嚟真係犯規', '咁夜仲唔瞓，係咪等緊我？', '想聽你講晚安先瞓', '你咁樣撩我，我會當真㗎', '下次見面你想做咩？'];
+  const pick = (arr, n) => arr.slice().sort(() => Math.random() - 0.5).slice(0, n);
+  function renderChips() {
+    const chips = $('#chips');
+    const st = store.chars[S.active];
+    chips.hidden = !S.chipsOpen;
+    $('#chipBtn')?.classList.toggle('on', !!S.chipsOpen);
+    if (!S.chipsOpen) return;
+    const spicy = st.settings.spicy;
+    let html = (spicy ? pick(FLIRT_LINES, 4).map((x) => `<button type="button" class="flirt">💗 ${esc(x)}</button>`) : []).concat(pick(NORMAL_LINES, spicy ? 3 : 5).map((x) => `<button type="button">${esc(x)}</button>`)).join('');
+    html += `<button type="button" class="more" data-more="1">🔄</button>`;
+    if (!spicy) html += `<span class="chipnote">想有曖昧句：⚙️ 設定開「曖昧玩笑」</span>`;
+    chips.innerHTML = html;
   }
 
   function renderBanner() {
@@ -471,8 +486,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <div class="field"><label for="setCall">佢點叫你（留空 = 佢自己決定）</label><input type="text" id="setCall" value="${esc(s.callUser)}"></div>
       <h3>性格底座（喺原本性格上微調）</h3>
       ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}" aria-label="${l}"><span>${s.traits[k]}</span></div>`).join('')}
-      <label class="toggle"><span>真實模式<small>隱藏親密度、心情、快捷句</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
-      <label class="toggle"><span>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。</small></span><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></label>
+      <label class="toggle"><span>真實模式<small>隱藏親密度同心情；快捷句預設收埋（撳 💬 開返）</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
+      <label class="toggle"><span>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。開咗之後，💬 快捷句會有 💗 曖昧句俾你撳。（即時生效）</small></span><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></label>
       <div class="toggle"><span>語音<small>claude.ai 版本暫時冇語音（文字＋相）</small></span><span class="s">—</span></div>
       <h3>真實相片</h3>
       <label class="toggle"><span>用 WaveSpeed 生成相<small>六個角色共用。每張大約 US$0.05–0.06（約 HK$0.35–0.46），由你嘅 WaveSpeed 帳戶扣。熄咗就只係顯示相片描述。</small></span><input type="checkbox" id="setPhotoGen" ${u.photoGen !== false ? 'checked' : ''}></label>
@@ -490,6 +505,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <p class="note" id="backupMsg"></p>`;
     openSheet(`${s.displayName} · 設定`, html);
     const body = $('#sheetBody');
+    body.querySelector('#setSpicy').onchange = (e) => { s.spicy = e.target.checked; store.saveChar(id); renderChips(); };
     body.querySelector('#setPhotoGen').onchange = (e) => { u.photoGen = e.target.checked; store.saveUser(); };
     photoGenStatus(true).then((r) => {
       const el = body.querySelector('#pgStatus');
@@ -506,6 +522,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       s.spicy = body.querySelector('#setSpicy').checked;
       body.querySelectorAll('[data-trait]').forEach((r) => (s.traits[r.dataset.trait] = Number(r.value)));
       store.saveChar(id);
+      S.chipsFor = null; // 真實模式可能改咗
       renderSwitcher();
       renderHead();
       e.target.textContent = '已儲存 ✓';
@@ -605,7 +622,14 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('#composer').requestSubmit(); } };
     $('#composer').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); if (!t) return; input.value = ''; input.style.height = 'auto'; send(t); };
     $('#fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; const cap = input.value.trim(); input.value = ''; send(cap, f); };
-    $('#chips').onclick = (e) => { const b = e.target.closest('button'); if (b) send(b.textContent); };
+    $('#chips').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.more) return renderChips();
+      send(b.textContent.replace(/^💗 /, ''));
+      renderChips();
+    };
+    $('#chipBtn').onclick = () => { S.chipsOpen = !S.chipsOpen; renderChips(); };
     $('#quoteCancel').onclick = () => { S.quote = null; $('#quotebar').hidden = true; };
 
     const box = $('#messages');
@@ -662,7 +686,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     $('#btnMemory').onclick = () => openMemory();
     $('#btnSettings').onclick = () => openSettings();
     $('#sheetClose').onclick = closeSheet;
-    $('#sheet').onclick = (e) => e.target.id === 'sheet' && closeSheet();
+    $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') closeSheet(); }; // 唔好 return false：會取消 sheet 入面所有 checkbox 嘅 click
     $('#viewer').onclick = () => ($('#viewer').hidden = true);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { markSeen(); process(S.active, { open: true }); } });
   }

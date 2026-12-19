@@ -573,7 +573,7 @@ function bind() {
   $('#btnMemory').onclick = () => openMemory();
   $('#btnSettings').onclick = () => openSettings();
   $('#sheetClose').onclick = closeSheet;
-  $('#sheet').onclick = (e) => e.target.id === 'sheet' && closeSheet();
+  $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') closeSheet(); }; // 唔好 return false：會取消 sheet 入面所有 checkbox 嘅 click
   $('#viewer').onclick = () => ($('#viewer').hidden = true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') api(`/api/chat/${S.active}/seen`, { method: 'POST' }).catch(() => {});
