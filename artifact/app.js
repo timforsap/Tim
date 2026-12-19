@@ -4,6 +4,7 @@ import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
+import { photoGenStatus, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
 {
@@ -16,7 +17,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   const TRAITS = [['clingy', '黐身度'], ['sass', '寸嘴度'], ['initiative', '主動度'], ['openness', '情緒外露']];
 
   const store = new Store();
-  const S = { active: null, quote: null, busy: new Set(), images: {}, timers: {}, sig: '', opened: new Set(), error: null };
+  const S = { active: null, quote: null, busy: new Set(), images: {}, timers: {}, sig: '', opened: new Set(), error: null, gen: new Set(), refBusy: new Set() };
 
   // ── 狀態計算 ──
   const visible = (id) => {
@@ -95,7 +96,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : quoted.text)}</div>` : '';
     let cls = 'bubble';
     if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${esc(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
-    else if (m.type === 'photo') inner += `<div class="photocard"><div class="gen">相片</div><div class="scene">${esc(m.photo?.scene)}</div></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
+    else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
     else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
     else inner += esc(m.text);
     const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
@@ -103,12 +104,44 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div></div>`;
   }
 
+  // 角色嘅相：生成咗就顯示相；生成緊／出唔到就顯示相片描述卡
+  function charPhotoHTML(m, { album = false } = {}) {
+    const p = m.photo || {};
+    if (p.url) return `<div class="photo"><img src="${esc(p.url)}" alt="${esc(p.scene)}" loading="lazy"></div>`;
+    if (p.status === 'generating') return `<div class="photocard pending"><div class="gen">📷 相傳送緊…</div><div class="scene">${esc(p.scene)}</div></div>`;
+    const fail = p.status === 'failed' && !album ? `<div class="genfail">相出唔到${p.error ? '：' + esc(p.error) : ''} <button type="button" data-regen="${m.id}">重試</button></div>` : '';
+    return `<div class="photocard"><div class="gen">相片</div><div class="scene">${esc(p.scene)}</div></div>${fail}`;
+  }
+
+  // 生成角色 send 嘅相（新相、或者重新載入之後接返）
+  function startPhotos(id) {
+    const c = CHAR_BY_ID[id];
+    for (const m of store.msgs[id]) {
+      if (m.role !== 'char' || m.type !== 'photo' || m.photo?.status !== 'generating' || S.gen.has(m.id)) continue;
+      const age = Date.now() - (m.photo.pred?.at || m.typingFrom || m.ts || 0);
+      S.gen.add(m.id);
+      const job = m.photo.pred && age < 15 * 60000 ? resumeCharPhoto(store, c, m) : age < 10 * 60000 ? generateCharPhoto(store, c, m) : Promise.reject(new Error('上次未生成完就熄咗頁面'));
+      job
+        .catch((e) => {
+          console.warn('[photo]', e);
+          m.photo.status = 'failed';
+          m.photo.error = errText(e);
+          delete m.photo.pred;
+          store.saveMessages(id, [m]);
+        })
+        .finally(() => {
+          S.gen.delete(m.id);
+          if (S.active === id) renderMessages(true);
+        });
+    }
+  }
+
   function renderMessages(force) {
     const id = S.active;
     const list = visible(id);
     const t = typingOf(id);
     const now = Date.now();
-    const sig = `${id}|${list.length}|${t}|${list.filter((m) => m.readAt && m.readAt <= now).length}|${list.reduce((a, m) => a + (m.reactions?.filter((r) => !r.at || r.at <= now).length || 0), 0)}|${list.map((m) => m.photoDesc ? 1 : 0).join('')}`;
+    const sig = `${id}|${list.length}|${t}|${list.filter((m) => m.readAt && m.readAt <= now).length}|${list.reduce((a, m) => a + (m.reactions?.filter((r) => !r.at || r.at <= now).length || 0), 0)}|${list.map((m) => (m.photoDesc ? 1 : 0) + (m.photo ? (m.photo.url ? 'u' : m.photo.status || '') : '')).join('')}`;
     if (!force && sig === S.sig) return false;
     const box = $('#messages');
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
@@ -233,7 +266,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     S.busy.add(id);
     const images = S.images[id];
     try {
-      await generateReply(store, id, mode, images, { seed: special?.seed });
+      const photoGen = store.user.photoGen !== false && (await photoGenStatus()).ok;
+      await generateReply(store, id, mode, images, { seed: special?.seed, photoGen });
+      startPhotos(id);
       if (special) { markSpecialDone(st, special); store.saveChar(id); }
       delete S.images[id];
       S.error = null;
@@ -330,8 +365,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     let body = '';
     if (tab === 'photos') {
       const photos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char').reverse();
-      body = photos.length ? `<div class="grid">${photos.map((p) => `<div><div class="photocard"><div class="scene">${esc(p.photo?.scene)}</div></div><div class="cap">${esc(p.text)}</div></div>`).join('')}</div>` : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
-      body += '<p class="note">claude.ai 版本冇圖片生成器，所以佢 send 嘅相以「相片描述」顯示。</p>';
+      body = photos.length ? `<div class="grid">${photos.map((p) => `<div>${charPhotoHTML(p, { album: true })}<div class="cap">${esc(p.text)}</div></div>`).join('')}</div>` : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
+      body += '<p class="note">真實相片經你嘅 WaveSpeed 連接器生成（設定入面可以熄）；生成唔到嘅相以「相片描述」顯示。</p>';
     } else {
       const L = st.life;
       if (st.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(st.lowPoint.title)}</div><div class="s">第 ${st.lowPoint.day}/${st.lowPoint.days} 日</div></div>`;
@@ -439,6 +474,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <label class="toggle"><span>真實模式<small>隱藏親密度、心情、快捷句</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
       <label class="toggle"><span>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。</small></span><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></label>
       <div class="toggle"><span>語音<small>claude.ai 版本暫時冇語音（文字＋相）</small></span><span class="s">—</span></div>
+      <h3>真實相片</h3>
+      <label class="toggle"><span>用 WaveSpeed 生成相<small>六個角色共用。每張大約 US$0.05–0.06（約 HK$0.35–0.46），由你嘅 WaveSpeed 帳戶扣。熄咗就只係顯示相片描述。</small></span><input type="checkbox" id="setPhotoGen" ${u.photoGen !== false ? 'checked' : ''}></label>
+      <p class="note" id="pgStatus">檢查緊連接器…</p>
+      <div id="refBox"></div>
       <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
       <h3>關於你（六個角色都知道）</h3>
       <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
@@ -451,6 +490,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <p class="note" id="backupMsg"></p>`;
     openSheet(`${s.displayName} · 設定`, html);
     const body = $('#sheetBody');
+    body.querySelector('#setPhotoGen').onchange = (e) => { u.photoGen = e.target.checked; store.saveUser(); };
+    photoGenStatus(true).then((r) => {
+      const el = body.querySelector('#pgStatus');
+      if (!el) return;
+      el.textContent = r.ok ? 'WaveSpeed 連接器：已連接 ✓' : r.reason;
+      if (r.ok) renderRefBox(id, body.querySelector('#refBox'));
+    });
     body.querySelectorAll('[data-trait]').forEach((r) => (r.oninput = () => (r.nextElementSibling.textContent = r.value)));
     body.querySelector('#saveChar').onclick = (e) => {
       const name = body.querySelector('#setName').value.trim();
@@ -504,6 +550,39 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     };
   }
 
+  // 定妝照：之後所有出樣嘅相都跟住呢張臉畫
+  function renderRefBox(id, box) {
+    if (!box || S.active !== id) return;
+    const c = CHAR_BY_ID[id];
+    const ref = store.refs[id];
+    const cands = store.refCands[id] || [];
+    const busy = S.refBusy.has(id);
+    box.innerHTML = `<h3>${esc(c.name)} 嘅定妝照</h3>
+      <p class="note">揀一張做佢嘅樣，之後佢 send 出樣嘅相都會跟住呢張臉（衫同背景會跟返場景）。唔出樣嘅相唔會用。冇定妝照就淨係跟文字描述畫，每張相個樣可能唔同。</p>
+      ${ref ? `<div class="refnow"><img src="${esc(ref.url)}" alt="${esc(c.name)} 而家嘅定妝照"><span class="s">而家用緊呢張 <button class="btn ghost" type="button" id="refClear">唔用</button></span></div>` : ''}
+      ${cands.length ? `<p class="note">撳一張揀佢：</p><div class="refgrid">${cands.map((x, i) => `<img src="${esc(x.url)}" data-pick="${i}" alt="候選 ${i + 1}">`).join('')}</div>` : ''}
+      <button class="btn ghost" type="button" id="refGen" ${busy ? 'disabled' : ''}>${busy ? '生成緊（大約 1 分鐘）…' : `生 4 張候選（大約 US$0.20）`}</button>
+      <p class="note" id="refMsg"></p>`;
+    box.querySelector('#refGen').onclick = async () => {
+      S.refBusy.add(id);
+      renderRefBox(id, box);
+      let msg = '';
+      try {
+        const items = await generateRefCandidates(store, c, 4);
+        msg = items.length < 4 ? `生到 ${items.length} 張。` : '';
+      } catch (e) {
+        msg = '生成唔到：' + errText(e);
+      }
+      S.refBusy.delete(id);
+      if (!box.isConnected) return;
+      renderRefBox(id, box);
+      box.querySelector('#refMsg').textContent = msg;
+    };
+    box.querySelectorAll('[data-pick]').forEach((img) => (img.onclick = () => { pickRef(store, id, Number(img.dataset.pick)); store.refCands[id] = []; renderRefBox(id, box); box.querySelector('#refMsg').textContent = '已設定 ✓'; }));
+    const clr = box.querySelector('#refClear');
+    if (clr) clr.onclick = async () => { await store.clearRef(id); renderRefBox(id, box); };
+  }
+
   // ── 事件 ──
   function openMenu(row, x, y) {
     const menu = $('#msgMenu');
@@ -530,7 +609,22 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     $('#quoteCancel').onclick = () => { S.quote = null; $('#quotebar').hidden = true; };
 
     const box = $('#messages');
-    box.addEventListener('click', (e) => { const img = e.target.closest('.photo img'); if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; } });
+    box.addEventListener('click', (e) => {
+      const img = e.target.closest('.photo img');
+      if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; return; }
+      const rb = e.target.closest('[data-regen]');
+      if (rb) {
+        const m = store.msgs[S.active].find((x) => x.id === rb.dataset.regen);
+        if (!m) return;
+        m.photo.status = 'generating';
+        m.photo.error = '';
+        m.typingFrom = Date.now(); // 重新計時
+        store.saveMessages(S.active, [m]);
+        startPhotos(S.active);
+        renderMessages(true);
+      }
+    });
+    $('#sheetBody').addEventListener('click', (e) => { const img = e.target.closest('.grid .photo img, .refnow img'); if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; } });
     const menuFor = (e) => { const row = e.target.closest('.row[data-id]'); if (!row) return; e.preventDefault(); openMenu(row, e.clientX ?? e.touches?.[0]?.clientX ?? 100, e.clientY ?? e.touches?.[0]?.clientY ?? 100); };
     box.addEventListener('contextmenu', menuFor);
     box.addEventListener('dblclick', menuFor);
@@ -581,6 +675,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (expireStatus(store.user)) store.saveUser();
     $('#userStatus').value = store.user.status;
     renderBanner();
+    for (const c of CHARACTERS) startPhotos(c.id); // 接返上次未完成嘅相
     switchTo(CHAR_BY_ID[store.user.activeChar] ? store.user.activeChar : CHARACTERS[0].id);
     setInterval(tick, 400);
     setInterval(renderSwitcher, 5000);

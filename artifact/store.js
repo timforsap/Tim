@@ -44,7 +44,7 @@ export function freshCharacter(c) {
 }
 
 export function freshUser() {
-  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id };
+  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true };
 }
 
 // additive：補返新欄位，唔改舊數據
@@ -70,6 +70,8 @@ export class Store {
     this.firstChunk = {}; // charId -> 已載入嘅最早 chunk index
     this.archive = {}; // charId -> 更舊嘅訊息（俾記憶翻查同匯出用）
     this.queues = new Map();
+    this.refs = {}; // charId -> 定妝照 { assetId, url, at }（獨立 doc：ref.<id>；相本身喺 assets）
+    this.refCands = {}; // charId -> 今次生成嘅候選（唔存）
   }
 
   async init() {
@@ -103,6 +105,7 @@ export class Store {
     const snap = await this.col().get();
     const docs = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
     if (docs.profile) this.user = { ...freshUser(), ...clone(docs.profile) };
+    for (const [k, v] of Object.entries(docs)) if (k.startsWith('ref.') && v?.assetId) this.refs[k.slice(4)] = clone(v);
     for (const c of CHARACTERS) {
       const st = docs['char.' + c.id];
       if (!st) {
@@ -180,6 +183,17 @@ export class Store {
       q.running = false;
     };
     return run();
+  }
+
+  setRef(charId, ref) {
+    this.refs[charId] = ref;
+    return this.write('ref.' + charId, () => clone(this.refs[charId]));
+  }
+
+  async clearRef(charId) {
+    delete this.refs[charId];
+    this.queues.delete('ref.' + charId);
+    if (this.db) await this.col().doc('ref.' + charId).delete().catch((e) => console.warn('[ref]', e));
   }
 
   saveUser() {

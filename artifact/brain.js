@@ -93,10 +93,10 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   const start = Date.now();
   const out = await sample.json(prompt, { cache: false, modelTier: 'default', ...(images?.length ? { images } : {}) });
   if (!out || typeof out !== 'object' || !Array.isArray(out.bubbles)) throw { code: 'invalid_json' };
-  return applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs });
+  return applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen: !!extra.photoGen });
 }
 
-function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs }) {
+function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen }) {
   const now = Date.now();
   const leave = allowLeave && out.left_on_read === true;
   const all = store.msgs[c.id];
@@ -129,7 +129,8 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
       if (b.photo_flirty && st.affinity < c.photoStyle.flirtyMinAffinity) continue; // 未到門檻：封鎖
       m.type = 'photo';
       m.photo = { scene: str(b.photo_scene), showsFace: !!b.photo_shows_face, flirty: !!b.photo_flirty };
-      typing = { kind: 'photo', ms: rand(12000, 30000) };
+      if (photoGen) m.photo.status = 'generating'; // app.js 會經 WaveSpeed 連接器生成
+      typing = { kind: 'photo', ms: photoGen ? rand(30000, 75000) : rand(12000, 30000) };
     } else if (kind === 'sticker') {
       if (!text) continue;
       m.type = 'sticker';
