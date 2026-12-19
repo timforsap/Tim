@@ -1,0 +1,477 @@
+// 朋友 App（claude.ai 版）：喺 claude.ai 入面行，用你自己嘅 Claude 帳戶，數據存喺你私人嘅 artifact db。
+import { CHARACTERS, CHAR_BY_ID, stageFor } from './lib/characters.js';
+import { presence, STATUS_LABEL } from './lib/presence.js';
+import { hkNow } from './lib/time.js';
+import { Store } from './store.js';
+import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
+
+{
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const fmtTime = (ts) => new Date(ts).toLocaleTimeString('zh-HK', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Hong_Kong' });
+  const fmtDay = (ts) => new Date(ts).toLocaleDateString('zh-HK', { month: 'long', day: 'numeric', weekday: 'short', timeZone: 'Asia/Hong_Kong' });
+  const REACTS = ['❤️', '😂', '😮', '🥺', '😡', '👍'];
+  const TRAITS = [['clingy', '黐身度'], ['sass', '寸嘴度'], ['initiative', '主動度'], ['openness', '情緒外露']];
+
+  const store = new Store();
+  const S = { active: null, quote: null, busy: new Set(), images: {}, timers: {}, sig: '', opened: new Set(), error: null };
+
+  // ── 狀態計算 ──
+  const visible = (id) => {
+    const now = Date.now();
+    return store.msgs[id].filter((m) => m.deliverAt <= now);
+  };
+  const typingOf = (id) => {
+    const now = Date.now();
+    const m = store.msgs[id].find((x) => x.role === 'char' && x.typingFrom && x.typingFrom <= now && x.deliverAt > now);
+    if (m) return m.typingKind;
+    // 生成緊而且已讀咗：顯示輸入中
+    if (S.busy.has(id) && presence(CHAR_BY_ID[id], store.chars[id]).status !== 'asleep' && store.msgs[id].some((x) => x.role === 'user' && x.readAt && x.readAt <= now)) return 'typing';
+    return null;
+  };
+  const unread = (id) => {
+    const st = store.chars[id];
+    return visible(id).filter((m) => m.role === 'char' && m.deliverAt > st.lastSeenAt).length;
+  };
+
+  function charView(c) {
+    const st = store.chars[c.id];
+    return { ...c, st, pres: presence(c, st) };
+  }
+
+  function avatarHTML(c, pres, size) {
+    const name = store.chars[c.id].settings.displayName || c.name;
+    return `<div class="avatar" style="background:linear-gradient(140deg, ${c.color}, #2a2f35);width:${size}px;height:${size}px">${esc([...name][0])}<span class="dot ${pres.status}"></span></div>`;
+  }
+
+  // ── 畫面 ──
+  function renderSwitcher() {
+    $('#switcher').innerHTML = CHARACTERS.map((c) => {
+      const v = charView(c);
+      const n = c.id === S.active ? 0 : unread(c.id);
+      return `<button class="sw ${c.id === S.active ? 'active' : ''}" data-id="${c.id}" role="tab" style="--char:${c.color}">
+        <div style="position:relative">${avatarHTML(c, v.pres, 46)}${n ? `<span class="badge">${n}</span>` : ''}</div>
+        <span class="nm">${esc(v.st.settings.displayName)}</span></button>`;
+    }).join('');
+  }
+
+  function renderHead() {
+    const c = CHAR_BY_ID[S.active];
+    const v = charView(c);
+    document.documentElement.style.setProperty('--char', c.color);
+    $('#headAvatar').innerHTML = avatarHTML(c, v.pres, 38);
+    $('#headName').textContent = v.st.settings.displayName;
+    const t = typingOf(c.id);
+    const sub = $('#headSub');
+    sub.className = t ? 'sub typing' : 'sub';
+    sub.textContent = t === 'photo' ? '揀緊相…' : t ? '輸入中…' : v.pres.status === 'online' ? '在線' : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
+    const m = $('#meters');
+    m.hidden = v.st.settings.realism;
+    if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc(stageFor(v.st.affinity).label)} · ${esc(v.st.mood.label)}</div>`;
+    const chips = $('#chips');
+    chips.hidden = v.st.settings.realism;
+    if (!v.st.settings.realism) chips.innerHTML = ['你今日點呀？', '食咗飯未？', 'send 張相嚟睇吓', '我今晚 on-call 😩', '早啲瞓啦'].map((x) => `<button type="button">${esc(x)}</button>`).join('');
+    $('#input').placeholder = v.pres.status === 'asleep' ? '佢瞓咗，醒咗先會睇…' : '打字…';
+  }
+
+  function renderBanner() {
+    const b = $('#banner');
+    const notes = [];
+    if (S.error) notes.push(S.error);
+    if (!store.persistent) notes.push('而家冇連到 claude.ai 嘅儲存，對話只會留喺呢個分頁（閂咗就冇）。');
+    b.hidden = !notes.length;
+    b.innerHTML = notes.map(esc).join('<br>') + (S.retry ? ' <button class="btn" id="retryBtn" type="button">再試</button>' : '');
+    const rb = $('#retryBtn');
+    if (rb) rb.onclick = () => { const id = S.retry; S.retry = null; S.error = null; renderBanner(); process(id, {}); };
+  }
+
+  function msgHTML(m, prev, byId) {
+    const now = Date.now();
+    const me = m.role === 'user';
+    const gap = !prev || prev.role !== m.role || m.deliverAt - prev.deliverAt > 5 * 60000;
+    const quoted = m.quoteId ? byId[m.quoteId] : null;
+    let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : quoted.text)}</div>` : '';
+    let cls = 'bubble';
+    if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${esc(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
+    else if (m.type === 'photo') inner += `<div class="photocard"><div class="gen">相片</div><div class="scene">${esc(m.photo?.scene)}</div></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
+    else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
+    else inner += esc(m.text);
+    const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
+    const read = m.readAt && m.readAt <= now;
+    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}</div></div>`;
+  }
+
+  function renderMessages(force) {
+    const id = S.active;
+    const list = visible(id);
+    const t = typingOf(id);
+    const now = Date.now();
+    const sig = `${id}|${list.length}|${t}|${list.filter((m) => m.readAt && m.readAt <= now).length}|${list.reduce((a, m) => a + (m.reactions?.filter((r) => !r.at || r.at <= now).length || 0), 0)}|${list.map((m) => m.photoDesc ? 1 : 0).join('')}`;
+    if (!force && sig === S.sig) return false;
+    const box = $('#messages');
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+    const grew = sig.split('|')[1] !== S.sig.split('|')[1] || sig.split('|')[2] !== S.sig.split('|')[2];
+    S.sig = sig;
+    const byId = Object.fromEntries(store.msgs[id].map((m) => [m.id, m]));
+    let html = store.firstChunk[id] > 0 ? '<button class="older" id="olderBtn" type="button">載入更早嘅訊息</button>' : '';
+    let day = '';
+    let prev = null;
+    for (const m of list) {
+      const d = fmtDay(m.deliverAt);
+      if (d !== day) { html += `<div class="day">${esc(d)}</div>`; day = d; prev = null; }
+      html += msgHTML(m, prev, byId);
+      prev = m;
+    }
+    if (t) html += `<div class="row her gap typingrow"><div class="bubble">${t === 'photo' ? '📷 揀緊相…' : '<span class="dots"><span></span><span></span><span></span></span>'}</div></div>`;
+    box.innerHTML = html;
+    const ob = $('#olderBtn');
+    if (ob) ob.onclick = async () => { const h = box.scrollHeight; await store.loadOlder(id); renderMessages(true); box.scrollTop = box.scrollHeight - h; };
+    if (force || near || grew) box.scrollTop = box.scrollHeight;
+    return true;
+  }
+
+  function tick() {
+    if (!S.active) return;
+    const changed = renderMessages(false);
+    if (changed) {
+      renderHead();
+      if (document.visibilityState === 'visible') markSeen();
+    }
+  }
+
+  function markSeen() {
+    const st = store.chars[S.active];
+    const lastVisible = visible(S.active).filter((m) => m.role === 'char').pop();
+    if (lastVisible && lastVisible.deliverAt > st.lastSeenAt) {
+      st.lastSeenAt = Date.now();
+      store.saveChar(S.active);
+    }
+  }
+
+  // ── 待覆／主動／每日生活 ──
+  function schedulePending(c, st) {
+    const p = presence(c, st);
+    const now = Date.now();
+    let next;
+    if (p.status === 'online') next = { mode: 'reply', dueAt: now + rand(1500, 4000) };
+    else if (p.status === 'busy') next = Math.random() < (c.busyReplyChance ?? 0.25) ? { mode: 'reply', dueAt: now + rand(20000, 120000) } : { mode: 'wake', dueAt: now + rand(8, 40) * 60000 };
+    else next = { mode: 'wake', dueAt: null };
+    if (!st.pending || st.pending.dueAt == null || (next.dueAt != null && next.dueAt < st.pending.dueAt)) st.pending = { ...(st.pending || {}), ...next };
+  }
+
+  function proactiveDue(c, st) {
+    const p = presence(c, st);
+    if (p.status === 'asleep' || st.pending) return false;
+    const msgs = store.msgs[c.id];
+    const last = msgs[msgs.length - 1];
+    const now = Date.now();
+    if (!last || now - last.deliverAt < 3 * 3600000) return false;
+    if (now - st.lastProactiveAt < (7 - (st.settings.traits.initiative || 3)) * 3600000) return false;
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+    const lastPro = [...msgs].reverse().find((m) => m.proactive);
+    if (lastPro && (!lastUser || lastUser.ts < lastPro.ts)) return false; // 唔會連續 send 冇回應嘅主動訊息
+    if (!msgs.some((m) => m.role === 'user')) return false; // 未傾過就唔好急住搵
+    return true;
+  }
+
+  function handleError(e, id) {
+    console.error(e);
+    const code = e?.code;
+    if (code === 'not_granted' || code === 'sampling_disabled') S.error = '要允許呢個 app 使用 Claude，角色先覆到你。';
+    else if (code === 'rate_limited') S.error = '你嘅 Claude 用量暫時到咗上限，遲啲再試。';
+    else if (code === 'refused') S.error = '佢已讀咗，但今次冇覆（Claude 拒絕咗呢個回覆）。';
+    else S.error = '頭先連 Claude 出咗問題。';
+    if (['upstream_error', 'invalid_json', 'empty_completion', undefined].includes(code) || code === 'rate_limited') S.retry = id;
+    renderBanner();
+  }
+
+  async function process(id, { open = false } = {}) {
+    if (S.busy.has(id)) return;
+    const c = CHAR_BY_ID[id];
+    const st = store.chars[id];
+    const p = presence(c, st);
+    const sample = await getSample();
+    if (!sample) { S.error = '呢頁要喺 claude.ai 入面開，角色先覆到你。'; renderBanner(); return; }
+
+    // 每日生活（佢醒咗、新一日、有傾過偈先做）
+    if (open && p.status !== 'asleep' && st.life.today?.date !== hkNow().date && store.msgs[id].some((m) => m.role === 'user')) {
+      S.busy.add(id);
+      try { await lifeTick(store, id); } catch (e) { console.warn('[lifeTick]', e); }
+      S.busy.delete(id);
+    }
+
+    let mode = null;
+    if (st.pending) {
+      const ready = p.status !== 'asleep' && (st.pending.dueAt == null || st.pending.dueAt <= Date.now());
+      if (ready) mode = st.pending.mode;
+      else if (st.pending.dueAt) armTimer(id, st.pending.dueAt - Date.now());
+    } else if (open && proactiveDue(c, st)) mode = 'proactive';
+    if (!mode) return;
+
+    const pend = st.pending;
+    st.pending = null;
+    S.busy.add(id);
+    const images = S.images[id];
+    try {
+      await generateReply(store, id, mode, images);
+      delete S.images[id];
+      S.error = null;
+      S.retry = null;
+      renderBanner();
+    } catch (e) {
+      if (pend && !st.pending) st.pending = { ...pend, dueAt: Date.now() };
+      handleError(e, id);
+    } finally {
+      S.busy.delete(id);
+      store.saveChar(id);
+    }
+    if (st.pending) return process(id, {}); // 生成期間用戶又 send 咗
+    maybeSummarize(store, id).catch((e) => console.warn('[summary]', e));
+  }
+
+  function armTimer(id, ms) {
+    clearTimeout(S.timers[id]);
+    S.timers[id] = setTimeout(() => process(id, {}), Math.max(1000, Math.min(ms, 2 ** 31 - 1)));
+  }
+
+  // ── 送出 ──
+  async function send(text, file) {
+    const id = S.active;
+    const c = CHAR_BY_ID[id];
+    const st = store.chars[id];
+    const now = Date.now();
+    const m = { role: 'user', type: 'text', text: String(text).slice(0, 4000), ts: now, deliverAt: now, reactions: [] };
+    if (S.quote) m.quoteId = S.quote.id;
+    S.quote = null;
+    $('#quotebar').hidden = true;
+    if (file) {
+      const blob = await shrink(file);
+      let up = null;
+      try { up = await store.uploadPhoto(blob); } catch (e) { console.warn('[upload]', e); }
+      m.type = 'photo';
+      m.url = up?.url || URL.createObjectURL(blob);
+      if (up) m.assetId = up.assetId;
+      S.images[id] = [blob];
+    }
+    const msg = store.pushMessage(id, m);
+    store.saveMessages(id, [msg]);
+    schedulePending(c, st);
+    store.saveChar(id);
+    renderMessages(true);
+    process(id, {});
+  }
+
+  function shrink(file) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(1, 1280 / Math.max(img.width, img.height));
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(img.width * s);
+        cv.height = Math.round(img.height * s);
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        cv.toBlob((b) => resolve(b || file), 'image/jpeg', 0.85);
+        URL.revokeObjectURL(img.src);
+      };
+      img.onerror = () => resolve(file);
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  function switchTo(id) {
+    S.active = id;
+    S.quote = null;
+    S.sig = '';
+    $('#quotebar').hidden = true;
+    store.user.activeChar = id;
+    store.saveUser();
+    renderSwitcher();
+    renderHead();
+    renderMessages(true);
+    markSeen();
+    process(id, { open: true });
+  }
+
+  // ── 面板 ──
+  function openSheet(title, html) {
+    $('#sheetTitle').textContent = title;
+    $('#sheetBody').innerHTML = html;
+    $('#sheet').hidden = false;
+  }
+  const closeSheet = () => ($('#sheet').hidden = true);
+
+  function openAlbum(tab = 'photos') {
+    const c = CHAR_BY_ID[S.active];
+    const st = store.chars[c.id];
+    const tabs = `<div class="tabs"><button data-tab="photos" class="${tab === 'photos' ? 'on' : ''}">相片</button><button data-tab="life" class="${tab === 'life' ? 'on' : ''}">佢嘅生活</button></div>`;
+    let body = '';
+    if (tab === 'photos') {
+      const photos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char').reverse();
+      body = photos.length ? `<div class="grid">${photos.map((p) => `<div><div class="photocard"><div class="scene">${esc(p.photo?.scene)}</div></div><div class="cap">${esc(p.text)}</div></div>`).join('')}</div>` : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
+      body += '<p class="note">claude.ai 版本冇圖片生成器，所以佢 send 嘅相以「相片描述」顯示。</p>';
+    } else {
+      const L = st.life;
+      body += `<h3>今日</h3>${L.today ? `<div class="card"><div class="t">${esc(L.today.plan)}</div><div class="s">精力 ${L.today.energy}/10</div>${L.today.events.map((e) => `<div class="s">· ${esc(e)}</div>`).join('')}</div>` : '<div class="empty">今日狀態未生成（同佢傾過、佢醒咗之後會有）</div>'}`;
+      body += `<h3>進行中嘅事</h3>${L.threads.filter((t) => t.status === 'active').map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="bar"><i style="width:${t.progress * 10}%"></i></div><div class="s">${esc(t.log[t.log.length - 1])}</div></div>`).join('')}`;
+      if (L.resolved.length) body += `<h3>已經完結</h3>${L.resolved.slice().reverse().map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="s">${esc(t.outcome)}（${esc(t.date)}）</div></div>`).join('')}`;
+      body += `<h3>佢嘅圈子</h3><div class="circle">${L.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
+      const secrets = st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean);
+      if (secrets.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+      if (st.insideJokes.length) body += `<h3>你哋嘅笑話／儀式</h3>${st.insideJokes.slice(-10).map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+      body += `<h3>佢嘅日記</h3>${st.affinity >= 60 ? (L.diary.length ? L.diary.slice(-14).reverse().map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : '<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>'}`;
+    }
+    openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
+    $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
+  }
+
+  const SUM = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
+  const CAT = { user_fact: '關於你', preference: '喜好', event: '事件', promise: '承諾', us: '我哋', inside_joke: '笑話', my_life: '佢嘅事', fact: '事實' };
+
+  function openMemory() {
+    const id = S.active;
+    const st = store.chars[id];
+    const mems = [...st.memories].sort((a, b) => (b.updated || b.ts) - (a.updated || a.ts));
+    let html = '<h3>摘要（佢腦入面嘅六格）</h3>';
+    for (const [k, l] of Object.entries(SUM)) html += `<div class="field"><label for="sum-${k}">${l}</label><textarea id="sum-${k}" data-sum="${k}">${esc(st.summary[k])}</textarea></div>`;
+    html += `<button class="btn" id="saveSummary" type="button">儲存摘要</button><h3>記憶（${mems.length}）</h3>`;
+    html += mems.length ? mems.map((m) => `<div class="card mem" data-mid="${m.id}"><div class="txt"><div class="cat">${CAT[m.category] || esc(m.category)} · ${'★'.repeat(m.importance)}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div></div><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`).join('') : '<div class="empty">仲未有記憶。</div>';
+    html += '<p class="note">所有訊息都會保存；每次回覆佢睇最近 72 個泡泡、六格摘要，同按相關性、重要性、新近度揀出嘅最多 48 條記憶。重要嘢記得好穩，好細嘅舊細節唔保證永遠記得。</p>';
+    openSheet(`${st.settings.displayName} · 記憶`, html);
+    const body = $('#sheetBody');
+    body.querySelector('#saveSummary').onclick = (e) => {
+      body.querySelectorAll('[data-sum]').forEach((t) => (st.summary[t.dataset.sum] = t.value.slice(0, 2000)));
+      store.saveChar(id);
+      e.target.textContent = '已儲存 ✓';
+    };
+    body.querySelectorAll('.mem').forEach((row) => {
+      const m = st.memories.find((x) => x.id === row.dataset.mid);
+      row.querySelector('[data-save]').onclick = (e) => { m.text = row.querySelector('.mtext').textContent.trim().slice(0, 500); m.updated = Date.now(); store.saveChar(id); e.target.textContent = '✓'; };
+      row.querySelector('[data-del]').onclick = (e) => {
+        if (e.target.dataset.confirm !== '1') { e.target.dataset.confirm = '1'; e.target.textContent = '確定？'; return; }
+        st.memories = st.memories.filter((x) => x.id !== m.id);
+        store.saveChar(id);
+        row.remove();
+      };
+    });
+  }
+
+  function openSettings() {
+    const id = S.active;
+    const c = CHAR_BY_ID[id];
+    const st = store.chars[id];
+    const s = st.settings;
+    const u = store.user;
+    const html = `<h3>${esc(c.fullName)} · ${c.age} · ${esc(c.langLabel)}</h3>
+      <div class="field"><label for="setName">顯示名</label><input type="text" id="setName" value="${esc(s.displayName)}"></div>
+      <div class="field"><label for="setCall">佢點叫你（留空 = 佢自己決定）</label><input type="text" id="setCall" value="${esc(s.callUser)}"></div>
+      <h3>性格底座（喺原本性格上微調）</h3>
+      ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}" aria-label="${l}"><span>${s.traits[k]}</span></div>`).join('')}
+      <label class="toggle"><span>真實模式<small>隱藏親密度、心情、快捷句</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
+      <div class="toggle"><span>語音<small>claude.ai 版本暫時冇語音（文字＋相）</small></span><span class="s">—</span></div>
+      <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
+      <h3>關於你（六個角色都知道）</h3>
+      <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
+      <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
+      <div class="field"><label for="uBday">生日（可選）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
+      <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>`;
+    openSheet(`${s.displayName} · 設定`, html);
+    const body = $('#sheetBody');
+    body.querySelectorAll('[data-trait]').forEach((r) => (r.oninput = () => (r.nextElementSibling.textContent = r.value)));
+    body.querySelector('#saveChar').onclick = (e) => {
+      const name = body.querySelector('#setName').value.trim();
+      if (name) s.displayName = name.slice(0, 20);
+      s.callUser = body.querySelector('#setCall').value.trim().slice(0, 20);
+      s.realism = body.querySelector('#setReal').checked;
+      body.querySelectorAll('[data-trait]').forEach((r) => (s.traits[r.dataset.trait] = Number(r.value)));
+      store.saveChar(id);
+      renderSwitcher();
+      renderHead();
+      e.target.textContent = '已儲存 ✓';
+    };
+    body.querySelector('#saveUser').onclick = (e) => {
+      const n = body.querySelector('#uName').value.trim();
+      if (n) u.name = n.slice(0, 30);
+      u.job = body.querySelector('#uJob').value.slice(0, 200);
+      u.birthday = body.querySelector('#uBday').value.slice(0, 20);
+      store.saveUser();
+      e.target.textContent = '已儲存 ✓';
+    };
+  }
+
+  // ── 事件 ──
+  function openMenu(row, x, y) {
+    const menu = $('#msgMenu');
+    menu.querySelector('.reacts').innerHTML = REACTS.map((e) => `<button type="button" data-react="${e}">${e}</button>`).join('');
+    menu.dataset.id = row.dataset.id;
+    menu.hidden = false;
+    menu.style.left = Math.min(Math.max(8, x - menu.offsetWidth / 2), innerWidth - menu.offsetWidth - 8) + 'px';
+    menu.style.top = Math.min(Math.max(8, y - menu.offsetHeight - 10), innerHeight - menu.offsetHeight - 8) + 'px';
+  }
+
+  function bind() {
+    $('#switcher').onclick = (e) => { const b = e.target.closest('.sw'); if (b && b.dataset.id !== S.active) switchTo(b.dataset.id); };
+    $('#userStatus').onchange = (e) => { store.user.status = e.target.value; store.user.statusSince = Date.now(); store.saveUser(); };
+    const input = $('#input');
+    input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(120, input.scrollHeight) + 'px'; };
+    input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('#composer').requestSubmit(); } };
+    $('#composer').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); if (!t) return; input.value = ''; input.style.height = 'auto'; send(t); };
+    $('#fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; const cap = input.value.trim(); input.value = ''; send(cap, f); };
+    $('#chips').onclick = (e) => { const b = e.target.closest('button'); if (b) send(b.textContent); };
+    $('#quoteCancel').onclick = () => { S.quote = null; $('#quotebar').hidden = true; };
+
+    const box = $('#messages');
+    box.addEventListener('click', (e) => { const img = e.target.closest('.photo img'); if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; } });
+    const menuFor = (e) => { const row = e.target.closest('.row[data-id]'); if (!row) return; e.preventDefault(); openMenu(row, e.clientX ?? e.touches?.[0]?.clientX ?? 100, e.clientY ?? e.touches?.[0]?.clientY ?? 100); };
+    box.addEventListener('contextmenu', menuFor);
+    box.addEventListener('dblclick', menuFor);
+    let press;
+    box.addEventListener('touchstart', (e) => (press = setTimeout(() => menuFor(e), 450)), { passive: true });
+    box.addEventListener('touchend', () => clearTimeout(press));
+    box.addEventListener('touchmove', () => clearTimeout(press), { passive: true });
+
+    const menu = $('#msgMenu');
+    menu.onclick = (e) => {
+      const m = store.msgs[S.active].find((x) => x.id === menu.dataset.id);
+      const react = e.target.closest('[data-react]');
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      menu.hidden = true;
+      if (!m) return;
+      if (react) {
+        const mine = (m.reactions || []).find((r) => r.by === 'user');
+        const emoji = mine?.emoji === react.dataset.react ? '' : react.dataset.react;
+        m.reactions = (m.reactions || []).filter((r) => r.by !== 'user').concat(emoji ? [{ by: 'user', emoji }] : []);
+        store.saveMessages(S.active, [m]);
+        renderMessages(true);
+      } else if (act === 'quote') {
+        S.quote = m;
+        $('#quoteText').textContent = m.type === 'photo' ? '📷 ' + (m.text || '相片') : m.text;
+        $('#quotebar').hidden = false;
+        $('#input').focus();
+      } else if (act === 'copy') navigator.clipboard?.writeText(m.text || '').catch(() => {});
+    };
+    document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) menu.hidden = true; });
+    $('#btnAlbum').onclick = () => openAlbum();
+    $('#btnMemory').onclick = () => openMemory();
+    $('#btnSettings').onclick = () => openSettings();
+    $('#sheetClose').onclick = closeSheet;
+    $('#sheet').onclick = (e) => e.target.id === 'sheet' && closeSheet();
+    $('#viewer').onclick = () => ($('#viewer').hidden = true);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { markSeen(); process(S.active, { open: true }); } });
+  }
+
+  async function main() {
+    bind();
+    store.onError = (e) => { if (e?.code === 'quota_exceeded') { S.error = '儲存空間滿咗，新訊息可能存唔到。'; renderBanner(); } };
+    await store.init();
+    $('#loading').hidden = true;
+    $('#userStatus').value = store.user.status;
+    renderBanner();
+    switchTo(CHAR_BY_ID[store.user.activeChar] ? store.user.activeChar : CHARACTERS[0].id);
+    setInterval(tick, 400);
+    setInterval(renderSwitcher, 5000);
+    // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
+    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending) process(c.id, {}); }, 60000);
+  }
+  main();
+}

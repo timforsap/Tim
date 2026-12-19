@@ -1,0 +1,255 @@
+// 瀏覽器版大腦：用 claude.ai 嘅 sample（你自己嘅 Claude 帳戶）即時生成回覆、每日生活、記憶摘要。
+import { CHAR_BY_ID } from './lib/characters.js';
+import { presence } from './lib/presence.js';
+import { retrieve, addMemory } from './lib/memory.js';
+import { personaBlock, dynamicBlock } from './lib/prompt.js';
+import { hkNow } from './lib/time.js';
+import { uid8 } from './store.js';
+
+const WINDOW = 72;
+const MEMORY_BUDGET = 48;
+const SUMMARY_EVERY = 24;
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(+n) ? +n : lo));
+const rand = (a, b) => a + Math.random() * (b - a);
+const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+
+const WORLD = `天氣、假期：呢個版本冇即時來源 → 唔好講任何實際溫度、天氣數字或者假期日期，最多講感覺。
+足球、賽馬、股市：冇即時來源 → 永遠唔好作比分、賠率、賽果、股價或者指數數字；可以講感受同習慣，但要 hedge。唔好俾貼士，唔好鼓勵賭錢或者追數。`;
+
+let samplePromise = null;
+export function getSample() {
+  samplePromise ||= claude.use('sample');
+  return samplePromise;
+}
+
+const fmt = (ts) => new Date(ts).toLocaleString('zh-HK', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Hong_Kong' });
+
+function describe(m, name, byId) {
+  const who = m.role === 'user' ? '用戶' : name;
+  const q = m.quoteId && byId[m.quoteId] ? `［引用「${str(byId[m.quoteId].text || '相片').slice(0, 40)}」］` : '';
+  let body;
+  if (m.type === 'photo' && m.role === 'user') body = `［send 咗張相${m.photoDesc ? `：${m.photoDesc}` : ''}］${m.text ? ' ' + m.text : ''}`;
+  else if (m.type === 'photo') body = `［send 咗張相：${m.photo?.scene || ''}］${m.text ? ' ' + m.text : ''}`;
+  else if (m.type === 'voice') body = `［語音：「${m.text}」］`;
+  else if (m.type === 'sticker') body = `［貼圖 ${m.text}］`;
+  else body = m.text;
+  const r = m.reactions?.length ? ` ［reaction：${m.reactions.map((x) => (x.by === 'user' ? '用戶' : name) + x.emoji).join(' ')}］` : '';
+  return `[${fmt(m.ts)}] ${who}：${q}${body}${r}`;
+}
+
+const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式：
+{
+  "read_delay_seconds": 整數 2–90（睇到之後幾耐先開始打字）,
+  "reaction": "對用戶最後一個訊息加嘅 emoji，大部分時候留空字串",
+  "bubbles": [
+    {"kind": "text|photo|sticker", "text": "訊息；photo 就係 caption；sticker 係一兩個 emoji",
+     "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false}
+  ],
+  "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
+  "affinity_delta": -3 至 3,
+  "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5}],
+  "thread_notes": [{"thread_title": "故事線名", "note": "新發展", "user_advice": "用戶俾嘅意見，冇就空"}],
+  "revealed_secret_index": -1,
+  "inside_joke": "",
+  "user_photo_description": "如果用戶最新訊息係相，客觀描述相入面有咩；否則空"
+}
+呢個版本冇語音：唔好用 kind "voice"。`;
+
+export async function generateReply(store, charId, mode, images) {
+  const sample = await getSample();
+  if (!sample) throw { code: 'not_granted' };
+  const c = CHAR_BY_ID[charId];
+  const st = store.chars[charId];
+  const all = store.msgs[charId];
+  const msgs = all.slice(-WINDOW);
+  const byId = Object.fromEntries(all.map((m) => [m.id, m]));
+  const pres = presence(c, st);
+  const lastUser = [...all].reverse().find((m) => m.role === 'user');
+  const lastAny = all[all.length - 1];
+  const prev = all.length > 1 ? all[all.length - 2] : null;
+  const gapMs = mode === 'proactive' ? Date.now() - (lastAny?.ts || Date.now()) : prev ? Date.now() - prev.ts : null;
+  const memories = retrieve(st, msgs.slice(-12).map((m) => m.text || m.photoDesc || '').join(' '), MEMORY_BUDGET);
+
+  const prompt = [
+    '你而家扮演以下角色，同用戶喺手機 messaging app 傾偈。全程保持角色。',
+    personaBlock(c, { voice: false }),
+    dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false }),
+    `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}`,
+    images?.length ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : '',
+    mode === 'proactive' ? '而家冇新訊息，輪到你主動 send。' : '而家覆用戶。',
+    REPLY_FORMAT,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const start = Date.now();
+  const out = await sample.json(prompt, { cache: false, modelTier: 'default', ...(images?.length ? { images } : {}) });
+  if (!out || typeof out !== 'object' || !Array.isArray(out.bubbles)) throw { code: 'invalid_json' };
+  return applyReply(store, c, st, out, { mode, lastUser, start });
+}
+
+function applyReply(store, c, st, out, { mode, lastUser, start }) {
+  const now = Date.now();
+  const all = store.msgs[c.id];
+  const changed = [];
+  const readAt = mode === 'proactive' ? now : Math.max(now, start + clamp(out.read_delay_seconds, 1, 90) * 1000);
+
+  if (mode !== 'proactive') {
+    for (const m of all) if (m.role === 'user' && !m.readAt) { m.readAt = readAt; changed.push(m); }
+  }
+  if (lastUser && mode !== 'proactive') {
+    const emoji = str(out.reaction).slice(0, 4);
+    if (emoji) {
+      lastUser.reactions = [...(lastUser.reactions || []).filter((r) => r.by !== 'char'), { by: 'char', emoji, at: readAt }];
+      if (!changed.includes(lastUser)) changed.push(lastUser);
+    }
+    if (lastUser.type === 'photo' && !lastUser.photoDesc && out.user_photo_description) {
+      lastUser.photoDesc = str(out.user_photo_description);
+      if (!changed.includes(lastUser)) changed.push(lastUser);
+    }
+  }
+
+  let t = readAt;
+  let count = 0;
+  for (const b of out.bubbles.slice(0, 6)) {
+    const text = str(b?.text).trim();
+    let kind = ['text', 'photo', 'sticker'].includes(b?.kind) ? b.kind : 'text';
+    const m = { role: 'char', type: 'text', text, reactions: [] };
+    let typing;
+    if (kind === 'photo') {
+      if (b.photo_flirty && st.affinity < c.photoStyle.flirtyMinAffinity) continue; // 未到門檻：封鎖
+      m.type = 'photo';
+      m.photo = { scene: str(b.photo_scene), showsFace: !!b.photo_shows_face, flirty: !!b.photo_flirty };
+      typing = { kind: 'photo', ms: rand(12000, 30000) };
+    } else if (kind === 'sticker') {
+      if (!text) continue;
+      m.type = 'sticker';
+      typing = { kind: 'typing', ms: rand(800, 2000) };
+    } else {
+      if (!text) continue;
+      typing = { kind: 'typing', ms: clamp((text.length / rand(4, 9)) * 1000, 900, 12000) };
+    }
+    if (b.quote_last_user && lastUser && mode !== 'proactive') m.quoteId = lastUser.id;
+    const gap = count === 0 ? 0 : rand(500, 3500);
+    m.typingFrom = t + gap;
+    m.typingKind = typing.kind;
+    m.deliverAt = t + gap + typing.ms;
+    m.ts = m.deliverAt;
+    if (mode === 'proactive') m.proactive = true;
+    t = m.deliverAt;
+    changed.push(store.pushMessage(c.id, m));
+    count++;
+  }
+
+  const mood = out.mood || {};
+  st.mood = { label: str(mood.label) || st.mood.label, intensity: clamp(mood.intensity, 0, 10), cause: str(mood.cause), grievance: str(mood.grievance), updated: now };
+  st.affinity = clamp(st.affinity + clamp(out.affinity_delta, -3, 3), 0, 100);
+  for (const mm of Array.isArray(out.new_memories) ? out.new_memories : []) {
+    if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5) }, uid8);
+  }
+  for (const n of Array.isArray(out.thread_notes) ? out.thread_notes : []) {
+    const title = str(n?.thread_title);
+    const th = st.life.threads.find((x) => x.status === 'active' && title && (x.title === title || title.includes(x.title) || x.title.includes(title)));
+    if (!th) continue;
+    if (n.note) th.log.push(str(n.note));
+    if (n.user_advice) th.userAdvice.push(str(n.user_advice));
+  }
+  const si = Number(out.revealed_secret_index);
+  if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && st.affinity >= c.inner.secrets[si].minAffinity) st.revealedSecrets.push(si);
+  if (out.inside_joke) st.insideJokes.push(str(out.inside_joke));
+  if (mode === 'proactive') st.lastProactiveAt = now;
+
+  store.saveChar(c.id);
+  store.saveMessages(c.id, changed);
+  return count;
+}
+
+// ── 每日生活引擎 ──
+export async function lifeTick(store, charId) {
+  const sample = await getSample();
+  if (!sample) return;
+  const c = CHAR_BY_ID[charId];
+  const st = store.chars[charId];
+  const hk = hkNow();
+  const active = st.life.threads.filter((t) => t.status === 'active');
+  const recent = store.msgs[charId].slice(-30).map((m) => `${m.role === 'user' ? '用戶' : c.name}：${m.text || m.photoDesc || ''}`).join('\n');
+  const prompt = `你係以下角色。真實時間過咗，你嘅生活繼續行。
+${personaBlock(c, { voice: false })}
+
+今日係 ${hk.date}（星期${'日一二三四五六'[hk.dow]}）。上次更新：${st.life.lastTick ? new Date(st.life.lastTick).toISOString().slice(0, 10) : '開始'}。
+請生成：今日計劃、精力、2–3 件今日小事（可以涉及圈子嘅人）、會影響你得唔得閒嘅安排、每條故事線嘅推進（小步、合理；用戶俾過嘅建議要影響結果；張力高先可能完結）、如有完結就開一條新嘅（保持 3 條）、今日心情、一篇私人日記（第一身，80–160 字，有傾過就會提到用戶）。
+
+故事線：
+${active.map((t) => `- 「${t.title}」進度 ${t.progress}/10 張力 ${t.tension}/10：${t.log.slice(-4).join(' → ')}${t.userAdvice.length ? `｜用戶建議：${t.userAdvice.slice(-3).join('；')}` : ''}`).join('\n')}
+上次心情：${st.mood.label}（${st.mood.cause}）
+最近同用戶傾過（節錄）：
+${recent || '（冇）'}
+
+淨係回覆一個 JSON object：
+{"plan": "...", "energy": 0–10, "events": ["..."], "overrides": [{"from": 19, "to": 22, "status": "online|busy|asleep", "activity": "..."}],
+ "threads": [{"title": "原本故事線名", "progress": 0–10, "tension": 0–10, "status": "active|resolved", "update": "...", "outcome": "resolved 先填"}],
+ "new_thread": {"title": "", "setup": ""}, "diary": "...", "mood_label": "...", "mood_intensity": 0–10, "mood_cause": "..."}`;
+
+  const out = await sample.json(prompt, { cache: false, modelTier: 'default' });
+  if (!out || typeof out !== 'object') return;
+  st.life.today = {
+    date: hk.date,
+    plan: str(out.plan),
+    energy: clamp(out.energy, 0, 10),
+    events: (Array.isArray(out.events) ? out.events : []).map(str).slice(0, 4),
+    overrides: (Array.isArray(out.overrides) ? out.overrides : [])
+      .filter((o) => Number.isFinite(+o?.from) && Number.isFinite(+o?.to) && +o.to > +o.from && ['online', 'busy', 'asleep'].includes(o.status))
+      .map((o) => ({ from: +o.from, to: +o.to, status: o.status, activity: str(o.activity) }))
+      .slice(0, 3),
+  };
+  for (const u of Array.isArray(out.threads) ? out.threads : []) {
+    const title = str(u?.title);
+    const th = active.find((t) => title && (t.title === title || title.includes(t.title) || t.title.includes(title)));
+    if (!th) continue;
+    th.progress = clamp(u.progress, 0, 10);
+    th.tension = clamp(u.tension, 0, 10);
+    if (u.update) th.log.push(str(u.update));
+    th.log = th.log.slice(-12);
+    if (u.status === 'resolved') {
+      th.status = 'resolved';
+      th.outcome = str(u.outcome || u.update);
+      st.life.resolved.push({ title: th.title, outcome: th.outcome, date: hk.date });
+      addMemory(st, { text: `我嘅「${th.title}」完結咗：${th.outcome}`, category: 'my_life', importance: 4 }, uid8);
+    }
+  }
+  if (out.new_thread?.title && st.life.threads.filter((t) => t.status === 'active').length < 3) {
+    st.life.threads.push({ id: uid8(), title: str(out.new_thread.title), status: 'active', progress: 0, tension: 4, log: [str(out.new_thread.setup)], userAdvice: [] });
+  }
+  st.life.threads = st.life.threads.filter((t) => t.status === 'active').concat(st.life.threads.filter((t) => t.status !== 'active').slice(-6));
+  if (out.diary) st.life.diary.push({ date: hk.date, text: str(out.diary) });
+  st.mood = { ...st.mood, label: str(out.mood_label) || st.mood.label, intensity: clamp(out.mood_intensity, 0, 10), cause: str(out.mood_cause), updated: Date.now() };
+  st.life.lastTick = Date.now();
+  store.saveChar(charId);
+}
+
+// ── 六格摘要 ──
+export async function maybeSummarize(store, charId) {
+  const st = store.chars[charId];
+  const delivered = store.msgs[charId].filter((m) => (m.deliverAt || m.ts) <= Date.now());
+  const lastN = delivered.length ? delivered[delivered.length - 1].n + 1 : 0;
+  if (lastN - st.summarizedUpTo < SUMMARY_EVERY) return;
+  const sample = await getSample();
+  if (!sample) return;
+  const c = CHAR_BY_ID[charId];
+  const byId = Object.fromEntries(delivered.map((m) => [m.id, m]));
+  const chunk = delivered.filter((m) => m.n >= st.summarizedUpTo).map((m) => describe(m, c.name, byId)).join('\n');
+  const prompt = `你係「${c.name}」（${c.fullName}）。以下係你同用戶之前嘅六格摘要，同埋之後嘅新對話。請將新內容 merge 入摘要：保留舊嘅重要嘢、更新改變咗嘅、刪走過時嘅（例如已完成嘅承諾），每格最多 600 字，第一身（「我」= ${c.name}，「佢」= 用戶）。
+
+舊摘要：
+${JSON.stringify(st.summary, null, 1)}
+
+新對話：
+${chunk}
+
+淨係回覆一個 JSON object：{"aboutUser": "關於佢", "us": "我哋之間", "promises": "承諾同計劃", "recentLife": "最近生活", "myself": "我自己嘅事", "photoMemories": "雙方 send 過咩相"}`;
+  const out = await sample.json(prompt, { cache: false, modelTier: 'default' });
+  if (!out || typeof out !== 'object') return;
+  for (const k of Object.keys(st.summary)) if (typeof out[k] === 'string') st.summary[k] = out[k].slice(0, 2000);
+  st.summarizedUpTo = lastN;
+  store.saveChar(charId);
+}

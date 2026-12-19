@@ -81,3 +81,12 @@ OMNIVOICE_URL=http://localhost:8000 npm run voices
 4. OmniVoice 模型係 CC-BY-NC 非商業授權，商業用途前要查清楚。
 5. 每個回覆都係一次 Claude API call（有費用）；主動訊息、每日生活引擎、摘要都會用 token。
 6. 天氣／假期要部機上得到 `data.weather.gov.hk` 同 `www.1823.gov.hk`；上唔到就會老實唔講。
+
+## claude.ai 版（`artifact/`）
+
+唔使開 server、唔使 API key：喺 claude.ai 入面開，用你自己嘅 Claude 帳戶回覆，數據存喺 artifact 嘅私人 db（`data/users/<你>/`，連 artifact 擁有人都睇唔到）。同一套角色同 prompt（`lib/characters.js`、`lib/prompt.js` 等）。
+
+同 server 版嘅分別：
+- 冇語音、冇圖片生成器（相以描述卡顯示）；冇即時天氣／假期來源，角色會老實唔講實數。
+- 冇背景 worker：佢瞓緊時你 send 嘅訊息，要你開住 app 或者下次打開、佢醒咗先會覆；主動訊息喺你打開嗰個角色時先可能出現。
+- 你 send 嘅相會上傳做 artifact asset，再俾 Claude 睇。
