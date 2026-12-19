@@ -2,6 +2,7 @@
 // 每個角色一份狀態 doc；訊息每 120 個一份 chunk doc（doc 有 256 KiB 上限）。
 // 冇 db（例如未登入）就用記憶體，並顯示提示。
 import { CHARACTERS } from './lib/characters.js';
+import { toPortable, parsePortable } from './lib/backup.js';
 
 export const CHUNK = 120;
 export const uid8 = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -35,6 +36,8 @@ export function freshCharacter(c) {
     lowPoint: null,
     lastLowPointEnd: null,
     leftOnRead: null,
+    feedback: [], // 用戶標咗「唔似佢」
+    userHint: null, // 用戶喺呢個角色度講過自己狀態
     msgCount: 0,
     settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false },
   };
@@ -65,6 +68,7 @@ export class Store {
     this.chars = {};
     this.msgs = {}; // charId -> messages（已載入嘅 chunk）
     this.firstChunk = {}; // charId -> 已載入嘅最早 chunk index
+    this.archive = {}; // charId -> 更舊嘅訊息（俾記憶翻查同匯出用）
     this.queues = new Map();
   }
 
@@ -117,6 +121,9 @@ export class Store {
       }
       this.msgs[c.id] = list;
       this.firstChunk[c.id] = first;
+      const older = [];
+      for (let i = 0; i < first; i++) if (docs[`msgs.${c.id}.${i}`]?.items) older.push(...clone(docs[`msgs.${c.id}.${i}`].items));
+      this.archive[c.id] = older;
     }
   }
 
@@ -205,6 +212,44 @@ export class Store {
     this.msgs[charId] = items.concat(this.msgs[charId]);
     this.firstChunk[charId] = first - 1;
     return items.length;
+  }
+
+  // 全部訊息（舊到新）
+  archiveFor(charId) {
+    const msgs = this.msgs[charId] || [];
+    const firstN = msgs[0]?.n ?? Infinity;
+    return (this.archive[charId] || []).filter((m) => m.n < firstN).concat(msgs);
+  }
+
+  exportAll() {
+    const characters = {};
+    for (const c of CHARACTERS) characters[c.id] = { state: clone(this.chars[c.id]), messages: clone(this.archiveFor(c.id)) };
+    return toPortable({ user: clone(this.user), characters, source: 'claude.ai' });
+  }
+
+  // 用備份取代而家嘅數據（冇喺備份入面嘅角色維持原狀）
+  async importAll(raw) {
+    const data = parsePortable(raw);
+    if (data.user) {
+      this.user = { ...freshUser(), ...data.user, activeChar: this.user.activeChar };
+      this.saveUser();
+    }
+    for (const c of CHARACTERS) {
+      const x = data.characters[c.id];
+      if (!x) continue;
+      const st = migrateChar(c, x.state);
+      st.pending = null;
+      const msgs = x.messages.map((m, i) => ({ ...m, id: m.id || uid8(), n: i }));
+      st.msgCount = msgs.length;
+      this.chars[c.id] = st;
+      this.msgs[c.id] = msgs;
+      this.archive[c.id] = [];
+      this.firstChunk[c.id] = 0;
+      this.saveChar(c.id);
+      const chunks = Math.ceil(msgs.length / CHUNK);
+      for (let i = 0; i < chunks; i++) this.write(`msgs.${c.id}.${i}`, () => ({ items: msgs.slice(i * CHUNK, (i + 1) * CHUNK) }));
+    }
+    return Object.keys(data.characters).length;
   }
 
   async uploadPhoto(blob) {

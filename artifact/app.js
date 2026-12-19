@@ -4,7 +4,7 @@ import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
-import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
+import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
 {
   const $ = (s) => document.querySelector(s);
@@ -100,7 +100,7 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
     else inner += esc(m.text);
     const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
     const read = m.readAt && m.readAt <= now;
-    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}</div></div>`;
+    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div></div>`;
   }
 
   function renderMessages(force) {
@@ -276,6 +276,8 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
     }
     const msg = store.pushMessage(id, m);
     store.saveMessages(id, [msg]);
+    const hint = detectStatusHint(msg.text, now);
+    if (hint) st.userHint = hint; // 只有呢個角色知道
     schedulePending(c, st);
     store.saveChar(id);
     renderMessages(true);
@@ -351,6 +353,40 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
   const SUM = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
   const CAT = { user_fact: '關於你', preference: '喜好', event: '事件', promise: '承諾', us: '我哋', inside_joke: '笑話', my_life: '佢嘅事', fact: '事實' };
 
+  const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。';
+
+  function memRowHTML(m) {
+    const meta = `${CAT[m.category] || esc(m.category)} · ${'★'.repeat(m.importance)}${m.outdated ? ' · 已過時' : ''}`;
+    const due = m.due && !m.followed ? `<div class="due">⏰ ${esc(m.due)} 會問你</div>` : '';
+    return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}</div>${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
+  }
+
+  // ── 「唔似佢」 ──
+  function setFeedback(m, reason, note = '') {
+    const st = store.chars[S.active];
+    st.feedback = (st.feedback || []).filter((f) => f.messageId !== m.id);
+    if (reason) {
+      st.feedback.push({ messageId: m.id, text: m.text || m.photo?.scene || '', reason, note: note.slice(0, 120), ts: Date.now() });
+      st.feedback = st.feedback.slice(-30);
+      m.fb = reason;
+    } else delete m.fb;
+    store.saveChar(S.active);
+    store.saveMessages(S.active, [m]);
+    renderMessages(true);
+  }
+
+  function openFeedback(m) {
+    const st = store.chars[S.active];
+    const html = `<div class="card"><div class="s">佢講：</div>${esc(m.text || m.photo?.scene || '')}</div>
+      <h3>點解唔似佢？</h3>
+      <div class="field"><label for="fbNote">補充（可選，例如「佢唔會咁肉麻」）</label><input type="text" id="fbNote" maxlength="120"></div>
+      <div class="fbreasons">${Object.entries(FEEDBACK_REASONS).map(([k, l]) => `<button type="button" data-reason="${k}">${l}</button>`).join('')}</div>
+      <p class="note">佢之後回覆會避開你標過嘅講法（記住最近 8 個）。</p>`;
+    openSheet(`${st.settings.displayName} · 唔似佢`, html);
+    const body = $('#sheetBody');
+    body.querySelectorAll('[data-reason]').forEach((b) => (b.onclick = () => { setFeedback(m, b.dataset.reason, body.querySelector('#fbNote').value); closeSheet(); }));
+  }
+
   function openMemory() {
     const id = S.active;
     const st = store.chars[id];
@@ -358,8 +394,8 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
     let html = '<h3>摘要（佢腦入面嘅六格）</h3>';
     for (const [k, l] of Object.entries(SUM)) html += `<div class="field"><label for="sum-${k}">${l}</label><textarea id="sum-${k}" data-sum="${k}">${esc(st.summary[k])}</textarea></div>`;
     html += `<button class="btn" id="saveSummary" type="button">儲存摘要</button><h3>記憶（${mems.length}）</h3>`;
-    html += mems.length ? mems.map((m) => `<div class="card mem" data-mid="${m.id}"><div class="txt"><div class="cat">${CAT[m.category] || esc(m.category)} · ${'★'.repeat(m.importance)}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div></div><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`).join('') : '<div class="empty">仲未有記憶。</div>';
-    html += '<p class="note">所有訊息都會保存；每次回覆佢睇最近 72 個泡泡、六格摘要，同按相關性、重要性、新近度揀出嘅最多 48 條記憶。重要嘢記得好穩，好細嘅舊細節唔保證永遠記得。</p>';
+    html += mems.length ? mems.map(memRowHTML).join('') : '<div class="empty">仲未有記憶。</div>';
+    html += `<p class="note">${MEM_NOTE}</p>`;
     openSheet(`${st.settings.displayName} · 記憶`, html);
     const body = $('#sheetBody');
     body.querySelector('#saveSummary').onclick = (e) => {
@@ -370,6 +406,16 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
     body.querySelectorAll('.mem').forEach((row) => {
       const m = st.memories.find((x) => x.id === row.dataset.mid);
       row.querySelector('[data-save]').onclick = (e) => { m.text = row.querySelector('.mtext').textContent.trim().slice(0, 500); m.updated = Date.now(); store.saveChar(id); e.target.textContent = '✓'; };
+      row.querySelector('[data-pin]').onclick = (e) => {
+        m.pinned = !m.pinned;
+        if (m.pinned) m.outdated = false;
+        m.updated = Date.now();
+        store.saveChar(id);
+        e.target.classList.toggle('on', m.pinned);
+        row.classList.toggle('pinned', m.pinned);
+        row.classList.toggle('outdated', !!m.outdated);
+      };
+      row.querySelector('[data-restore]')?.addEventListener('click', (e) => { m.outdated = false; store.saveChar(id); row.classList.remove('outdated'); e.target.remove(); });
       row.querySelector('[data-del]').onclick = (e) => {
         if (e.target.dataset.confirm !== '1') { e.target.dataset.confirm = '1'; e.target.textContent = '確定？'; return; }
         st.memories = st.memories.filter((x) => x.id !== m.id);
@@ -397,7 +443,11 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
       <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
       <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
       <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
-      <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>`;
+      <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>
+      <h3>備份</h3>
+      <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON 檔）。匯入會取代而家嘅數據；server 版匯出嘅檔都可以喺度匯入。</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" id="exportBtn" type="button">⬇︎ 匯出</button><button class="btn ghost" id="importBtn" type="button">⬆︎ 匯入</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>
+      <p class="note" id="backupMsg"></p>`;
     openSheet(`${s.displayName} · 設定`, html);
     const body = $('#sheetBody');
     body.querySelectorAll('[data-trait]').forEach((r) => (r.oninput = () => (r.nextElementSibling.textContent = r.value)));
@@ -411,6 +461,36 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
       renderSwitcher();
       renderHead();
       e.target.textContent = '已儲存 ✓';
+    };
+    const say = (t) => (body.querySelector('#backupMsg').textContent = t);
+    body.querySelector('#exportBtn').onclick = async () => {
+      const dl = await claude.use('downloads');
+      if (!dl) return say('呢個畫面唔支援下載（試吓用電腦瀏覽器開）。');
+      try {
+        await dl.save({ filename: `pengyou-backup-${hkNow().date}.json`, data: JSON.stringify(store.exportAll()) });
+        say('已下載 ✓');
+      } catch (err) {
+        say(err?.code === 'declined' ? '取消咗。' : err?.code === 'host_unavailable' ? '呢個 app 唔可以存檔，請用瀏覽器或者電腦開。' : '下載唔到：' + (err?.message || err?.code || ''));
+      }
+    };
+    body.querySelector('#importBtn').onclick = (e) => {
+      if (e.target.dataset.confirm !== '1') { e.target.dataset.confirm = '1'; e.target.textContent = '會取代而家嘅數據，再撳確定'; return; }
+      body.querySelector('#importFile').click();
+    };
+    body.querySelector('#importFile').onchange = async (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      if (!f) return;
+      try {
+        const n = await store.importAll(await f.text());
+        say(`匯入咗 ${n} 個角色 ✓`);
+        $('#userStatus').value = store.user.status;
+        renderSwitcher();
+        renderMessages(true);
+        renderHead();
+      } catch (err) {
+        say('匯入失敗：' + (err?.message || err));
+      }
     };
     body.querySelector('#saveUser').onclick = (e) => {
       const n = body.querySelector('#uName').value.trim();
@@ -427,6 +507,10 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
     const menu = $('#msgMenu');
     menu.querySelector('.reacts').innerHTML = REACTS.map((e) => `<button type="button" data-react="${e}">${e}</button>`).join('');
     menu.dataset.id = row.dataset.id;
+    const mm = store.msgs[S.active].find((x) => x.id === row.dataset.id);
+    const fbBtn = menu.querySelector('[data-act="fb"]');
+    fbBtn.hidden = mm?.role !== 'char';
+    fbBtn.textContent = mm?.fb ? '👎 取消「唔似佢」' : '👎 唔似佢';
     menu.hidden = false;
     menu.style.left = Math.min(Math.max(8, x - menu.offsetWidth / 2), innerWidth - menu.offsetWidth - 8) + 'px';
     menu.style.top = Math.min(Math.max(8, y - menu.offsetHeight - 10), innerHeight - menu.offsetHeight - 8) + 'px';
@@ -472,6 +556,10 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
         $('#quotebar').hidden = false;
         $('#input').focus();
       } else if (act === 'copy') navigator.clipboard?.writeText(m.text || '').catch(() => {});
+      else if (act === 'fb') {
+        if (m.fb) setFeedback(m, '');
+        else openFeedback(m);
+      }
     };
     document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) menu.hidden = true; });
     $('#btnAlbum').onclick = () => openAlbum();
@@ -488,12 +576,14 @@ import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
     store.onError = (e) => { if (e?.code === 'quota_exceeded') { S.error = '儲存空間滿咗，新訊息可能存唔到。'; renderBanner(); } };
     await store.init();
     $('#loading').hidden = true;
+    if (expireStatus(store.user)) store.saveUser();
     $('#userStatus').value = store.user.status;
     renderBanner();
     switchTo(CHAR_BY_ID[store.user.activeChar] ? store.user.activeChar : CHARACTERS[0].id);
     setInterval(tick, 400);
     setInterval(renderSwitcher, 5000);
     // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
+    setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); $('#userStatus').value = store.user.status; } }, 60000);
     setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
   }
   main();

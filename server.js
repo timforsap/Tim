@@ -8,11 +8,11 @@ import { presence, STATUS_LABEL } from './lib/presence.js';
 import { generateReply, lifeTick, maybeSummarize } from './lib/brain.js';
 import { VOICE_DIR } from './lib/voice.js';
 import { hkNow } from './lib/time.js';
-import { dueSpecial, markSpecialDone, ritualSummary } from './lib/extras.js';
+import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
 db.load();
 const app = express();
-app.use(express.json({ limit: '12mb' }));
+app.use(express.json({ limit: '60mb' }));
 app.use(express.static('public'));
 app.use('/media/photos', express.static(db.PHOTO_DIR));
 app.use('/media/uploads', express.static(db.UPLOAD_DIR));
@@ -47,6 +47,7 @@ function publicMessage(m) {
 // ── 狀態 ────────────────────────────────────────────
 app.get('/api/state', (req, res) => {
   const s = db.get();
+  if (expireStatus(s.user)) db.save();
   res.json({
     now: Date.now(),
     user: s.user,
@@ -130,6 +131,8 @@ app.post('/api/chat/:id/send', (req, res) => {
     Object.assign(msg, { type: 'photo', file, mime: m[1], url: `/media/uploads/${file}` });
   }
   st.messages.push(msg);
+  const hint = detectStatusHint(msg.text, now);
+  if (hint) st.userHint = hint; // 只有呢個角色知道
   schedulePending(c, st, now);
   db.save();
   res.json({ message: msg });
@@ -194,6 +197,8 @@ app.put('/api/chat/:id/memories/:mid', (req, res) => {
   if (!m) return res.status(404).json({ error: 'no memory' });
   if (typeof req.body.text === 'string') m.text = req.body.text.slice(0, 500);
   if (Number.isInteger(req.body.importance)) m.importance = Math.max(1, Math.min(5, req.body.importance));
+  if (typeof req.body.pinned === 'boolean') m.pinned = req.body.pinned;
+  if (typeof req.body.outdated === 'boolean') m.outdated = req.body.outdated;
   m.updated = Date.now();
   db.save();
   res.json({ ok: true });
@@ -231,6 +236,41 @@ app.get('/api/chat/:id/album', (req, res) => {
       lowPoint: st.lowPoint,
     },
   });
+});
+
+// ── 「唔似佢」反饋 ─────────────────────────────────────
+app.post('/api/chat/:id/feedback', (req, res) => {
+  const c = charOr404(req, res);
+  if (!c) return;
+  const st = db.get().characters[c.id];
+  const m = st.messages.find((x) => x.id === req.body.messageId && x.role === 'char');
+  if (!m) return res.status(404).json({ error: 'no message' });
+  st.feedback ||= [];
+  st.feedback = st.feedback.filter((f) => f.messageId !== m.id);
+  if (req.body.reason && FEEDBACK_REASONS[req.body.reason]) {
+    st.feedback.push({ messageId: m.id, text: m.text || m.photo?.scene || '', reason: req.body.reason, note: String(req.body.note || '').slice(0, 120), ts: Date.now() });
+    st.feedback = st.feedback.slice(-30);
+    m.fb = req.body.reason;
+  } else delete m.fb;
+  m.u = Date.now();
+  db.save();
+  res.json({ ok: true });
+});
+
+// ── 備份 ─────────────────────────────────────────────
+app.get('/api/export', (req, res) => {
+  const name = `pengyou-backup-${hkNow().date}.json`;
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  res.json(db.exportPortable());
+});
+
+app.post('/api/import', (req, res) => {
+  try {
+    const n = db.importPortable(req.body);
+    res.json({ ok: true, characters: n });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 // ── 設定 ─────────────────────────────────────────────
@@ -314,6 +354,7 @@ const tickFailedAt = {};
 async function worker() {
   tickCount++;
   const s = db.get();
+  if (expireStatus(s.user)) db.save();
   const now = Date.now();
   for (const c of CHARACTERS) {
     const st = s.characters[c.id];

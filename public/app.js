@@ -172,7 +172,7 @@ function messageHTML(m, prev) {
   return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}">
     <div class="${cls}">${inner}</div>
     ${reacts ? `<div class="reactions">${reacts}</div>` : ''}
-    <div class="meta">${fmtTime(m.deliverAt)} ${ticks}</div></div>`;
+    <div class="meta">${fmtTime(m.deliverAt)} ${ticks}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div></div>`;
 }
 
 function photoHTML(m) {
@@ -259,6 +259,9 @@ function openMenu(row, x, y) {
   const menu = $('#msgMenu');
   menu.querySelector('.reacts').innerHTML = REACTS.map((e) => `<button data-react="${e}">${e}</button>`).join('');
   menu.dataset.id = m.id;
+  const fbBtn = menu.querySelector('[data-act="fb"]');
+  fbBtn.hidden = m.role !== 'char';
+  fbBtn.textContent = m.fb ? '👎 取消「唔似佢」' : '👎 唔似佢';
   menu.hidden = false;
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
@@ -308,6 +311,15 @@ async function openAlbum(tab = 'photos') {
 const SUMMARY_LABELS = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
 const CAT_LABEL = { user_fact: '關於你', preference: '喜好', event: '事件', promise: '承諾', us: '我哋', inside_joke: '笑話', my_life: '佢嘅事', fact: '事實' };
 
+const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。';
+
+function memRowHTML(m) {
+  const meta = `${CAT_LABEL[m.category] || m.category} · ${'★'.repeat(m.importance)}${m.outdated ? ' · 已過時' : ''}`;
+  const due = m.due && !m.followed ? `<div class="due">⏰ ${m.due} 會問你</div>` : '';
+  return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}</div>
+    ${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
+}
+
 async function openMemory() {
   const c = charOf(S.active);
   const r = await api(`/api/chat/${c.id}/memory`);
@@ -318,12 +330,11 @@ async function openMemory() {
   html += r.memories.length
     ? r.memories
         .map(
-          (m) => `<div class="card mem" data-mid="${m.id}"><div class="txt"><div class="cat">${CAT_LABEL[m.category] || m.category} · ${'★'.repeat(m.importance)}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div></div>
-          <button data-save title="儲存">💾</button><button data-del title="刪除">🗑️</button></div>`,
+          (m) => memRowHTML(m),
         )
         .join('')
     : '<div class="empty">仲未有記憶。</div>';
-  html += `<p class="note">所有訊息都會保存；每次回覆佢睇到最近 72 個泡泡、六格摘要，同埋按相關性、重要性、新近度揀出嘅最多 48 條記憶。重要嘢會記得好穩，但好細嘅舊細節唔保證永遠記得。</p>`;
+  html += `<p class="note">${MEM_NOTE}</p>`;
   openSheet(`${c.settings.displayName} · 記憶`, html);
   const body = $('#sheetBody');
   body.querySelector('#saveSummary').onclick = async () => {
@@ -338,12 +349,43 @@ async function openMemory() {
       await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'PUT', body: { text: row.querySelector('.mtext').textContent.trim() } });
       row.querySelector('[data-save]').textContent = '✓';
     };
+    row.querySelector('[data-pin]').onclick = async (e) => {
+      const on = !e.target.classList.contains('on');
+      await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'PUT', body: { pinned: on, ...(on ? { outdated: false } : {}) } });
+      e.target.classList.toggle('on', on);
+      row.classList.toggle('pinned', on);
+      if (on) row.classList.remove('outdated');
+    };
+    row.querySelector('[data-restore]')?.addEventListener('click', async (e) => {
+      await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'PUT', body: { outdated: false } });
+      row.classList.remove('outdated');
+      e.target.remove();
+    });
     row.querySelector('[data-del]').onclick = async () => {
       if (!confirm('刪除呢條記憶？')) return;
       await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'DELETE' });
       row.remove();
     };
   });
+}
+
+const FB_REASONS = { generic: '太客服／罐頭', repeat: '重複', eager: '太熱情／太黐', ooc: '唔啱佢性格', long: '太長', question: '問題太多', other: '其他' };
+
+function openFeedback(m) {
+  const c = charOf(S.active);
+  const html = `<div class="card"><div class="s">佢講：</div>${esc(m.text || m.photo?.scene || '')}</div>
+    <h3>點解唔似佢？</h3>
+    <div class="field"><label>補充（可選，例如「佢唔會咁肉麻」）</label><input type="text" id="fbNote" maxlength="120"></div>
+    <div class="fbreasons">${Object.entries(FB_REASONS).map(([k, l]) => `<button data-reason="${k}">${l}</button>`).join('')}</div>
+    <p class="note">佢之後回覆會避開你標過嘅講法（記住最近 8 個）。</p>`;
+  openSheet(`${c.settings.displayName} · 唔似佢`, html);
+  const body = $('#sheetBody');
+  body.querySelectorAll('[data-reason]').forEach((b) => (b.onclick = async () => {
+    await api(`/api/chat/${c.id}/feedback`, { method: 'POST', body: { messageId: m.id, reason: b.dataset.reason, note: body.querySelector('#fbNote').value } });
+    m.fb = b.dataset.reason;
+    closeSheet();
+    renderMessages(false);
+  }));
 }
 
 function openSettings() {
@@ -362,7 +404,10 @@ function openSettings() {
     <div class="field"><label>你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
     <div class="field"><label>你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
     <div class="field"><label>生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
-    <button class="btn ghost" id="saveUser">儲存我嘅資料</button>`;
+    <button class="btn ghost" id="saveUser">儲存我嘅資料</button>
+    <h3>備份</h3>
+    <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON）。匯入會取代而家嘅數據（舊檔會自動備份喺 data/ 入面）；claude.ai 版匯出嘅檔都可以喺度匯入。</p>
+    <div style="display:flex;gap:8px"><a class="btn ghost" href="/api/export" download>⬇︎ 匯出</a><button class="btn ghost" id="importBtn">⬆︎ 匯入</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>`;
   openSheet(`${s.displayName} · 設定`, html);
   const body = $('#sheetBody');
   body.querySelectorAll('[data-trait]').forEach((r) => (r.oninput = () => (r.nextElementSibling.textContent = r.value)));
@@ -375,6 +420,19 @@ function openSettings() {
     });
     await refreshState();
     body.querySelector('#saveChar').textContent = '已儲存 ✓';
+  };
+  body.querySelector('#importBtn').onclick = () => body.querySelector('#importFile').click();
+  body.querySelector('#importFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    if (!confirm('匯入會取代而家嘅對話同記憶，確定？')) return;
+    try {
+      const r = await api('/api/import', { method: 'POST', body: JSON.parse(await f.text()) });
+      alert(`匯入咗 ${r.characters} 個角色`);
+      location.reload();
+    } catch (err) {
+      alert('匯入失敗：' + err.message);
+    }
   };
   body.querySelector('#saveUser').onclick = async () => {
     await api('/api/user', { method: 'PUT', body: { name: body.querySelector('#uName').value, job: body.querySelector('#uJob').value, birthday: body.querySelector('#uBday').value } });
@@ -475,6 +533,12 @@ function bind() {
       $('#input').focus();
     } else if (act === 'copy') {
       navigator.clipboard?.writeText(m.text || '');
+    } else if (act === 'fb') {
+      if (m.fb) {
+        await api(`/api/chat/${S.active}/feedback`, { method: 'POST', body: { messageId: id, reason: '' } });
+        delete m.fb;
+        renderMessages(false);
+      } else openFeedback(m);
     }
   };
   document.addEventListener('click', (e) => {

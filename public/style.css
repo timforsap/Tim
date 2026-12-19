@@ -149,3 +149,12 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 .viewer { position: fixed; inset: 0; background: rgba(0,0,0,.9); z-index: 40; display: grid; place-items: center; }
 .viewer img { max-width: 94vw; max-height: 94vh; border-radius: 8px; }
 .card.low { border-left: 3px solid #d9a066; }
+
+.fbmark { font-size: 11px; opacity: .8; margin-left: 4px; }
+.fbreasons { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.fbreasons button { background: var(--panel); color: var(--text); border: 1px solid var(--line, #333); border-radius: 16px; padding: 7px 12px; font-size: 14px; }
+.card.mem.outdated { opacity: .5; }
+.card.mem.pinned { border-left: 3px solid #e0b252; }
+.card.mem .due { font-size: 11px; color: #e0b252; }
+.mem button.on { filter: none; opacity: 1; }
+.mem [data-pin]:not(.on) { opacity: .35; }
