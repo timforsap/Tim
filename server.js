@@ -282,6 +282,7 @@ app.put('/api/chat/:id/settings', (req, res) => {
   if (typeof b.displayName === 'string' && b.displayName.trim()) st.settings.displayName = b.displayName.trim().slice(0, 20);
   if (typeof b.callUser === 'string') st.settings.callUser = b.callUser.trim().slice(0, 20);
   if (typeof b.realism === 'boolean') st.settings.realism = b.realism;
+  if (typeof b.spicy === 'boolean') st.settings.spicy = b.spicy;
   if (typeof b.voice === 'boolean' && c.voice) st.settings.voice = b.voice;
   if (b.traits) for (const k of Object.keys(st.settings.traits)) if (Number.isInteger(b.traits[k])) st.settings.traits[k] = Math.max(1, Math.min(5, b.traits[k]));
   db.save();

@@ -39,7 +39,7 @@ export function freshCharacter(c) {
     feedback: [], // 用戶標咗「唔似佢」
     userHint: null, // 用戶喺呢個角色度講過自己狀態
     msgCount: 0,
-    settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false },
+    settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false, spicy: false },
   };
 }
 

@@ -398,6 +398,7 @@ function openSettings() {
     <h3>性格底座（喺原本性格上微調）</h3>
     ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}"><span>${s.traits[k]}</span></div>`).join('')}
     <div class="toggle"><div>真實模式<small>隱藏親密度、心情、快捷句</small></div><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></div>
+    <div class="toggle"><div>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。</small></div><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></div>
     ${c.hasVoice ? `<div class="toggle"><div>語音<small>佢會喺啱嘅時候 send 預錄語音</small></div><input type="checkbox" id="setVoice" ${s.voice ? 'checked' : ''}></div>` : `<div class="toggle"><div>語音<small>文字＋相（廣東話角色冇語音）</small></div><span class="s">—</span></div>`}
     <div style="margin-top:14px"><button class="btn" id="saveChar">儲存</button></div>
     <h3>關於你（六個角色都知道）</h3>
@@ -416,7 +417,7 @@ function openSettings() {
     body.querySelectorAll('[data-trait]').forEach((r) => (traits[r.dataset.trait] = Number(r.value)));
     await api(`/api/chat/${c.id}/settings`, {
       method: 'PUT',
-      body: { displayName: body.querySelector('#setName').value, callUser: body.querySelector('#setCall').value, realism: body.querySelector('#setReal').checked, voice: body.querySelector('#setVoice')?.checked, traits },
+      body: { displayName: body.querySelector('#setName').value, callUser: body.querySelector('#setCall').value, realism: body.querySelector('#setReal').checked, spicy: body.querySelector('#setSpicy').checked, voice: body.querySelector('#setVoice')?.checked, traits },
     });
     await refreshState();
     body.querySelector('#saveChar').textContent = '已儲存 ✓';

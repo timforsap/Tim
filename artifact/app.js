@@ -437,6 +437,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <h3>性格底座（喺原本性格上微調）</h3>
       ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}" aria-label="${l}"><span>${s.traits[k]}</span></div>`).join('')}
       <label class="toggle"><span>真實模式<small>隱藏親密度、心情、快捷句</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
+      <label class="toggle"><span>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。</small></span><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></label>
       <div class="toggle"><span>語音<small>claude.ai 版本暫時冇語音（文字＋相）</small></span><span class="s">—</span></div>
       <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
       <h3>關於你（六個角色都知道）</h3>
@@ -456,6 +457,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (name) s.displayName = name.slice(0, 20);
       s.callUser = body.querySelector('#setCall').value.trim().slice(0, 20);
       s.realism = body.querySelector('#setReal').checked;
+      s.spicy = body.querySelector('#setSpicy').checked;
       body.querySelectorAll('[data-trait]').forEach((r) => (s.traits[r.dataset.trait] = Number(r.value)));
       store.saveChar(id);
       renderSwitcher();
