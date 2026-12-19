@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101418">
+<title>朋友</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="switcher" id="switcher" role="tablist" aria-label="角色"></div>
+    <label class="mystatus" title="你今日嘅狀態（佢哋會知）">
+      <select id="userStatus" aria-label="我嘅狀態">
+        <option value="normal">😌 平常</option>
+        <option value="ot">💻 OT 中</option>
+        <option value="oncall">📟 On-call</option>
+        <option value="off">🏖️ 放假</option>
+        <option value="sick">🤒 病咗</option>
+      </select>
+    </label>
+  </header>
+
+  <section class="chathead" id="chathead">
+    <div class="avatar" id="headAvatar"></div>
+    <div class="who">
+      <div class="name" id="headName"></div>
+      <div class="sub" id="headSub"></div>
+    </div>
+    <div class="meters" id="meters" hidden></div>
+    <nav class="actions">
+      <button id="btnAlbum" title="相簿／佢嘅生活" aria-label="相簿">🖼️</button>
+      <button id="btnMemory" title="記憶" aria-label="記憶">🧠</button>
+      <button id="btnSettings" title="設定" aria-label="設定">⚙️</button>
+    </nav>
+  </section>
+
+  <div class="banner" id="banner" hidden></div>
+
+  <main class="messages" id="messages" aria-live="polite"></main>
+
+  <div class="quotebar" id="quotebar" hidden>
+    <div class="qtext" id="quoteText"></div>
+    <button id="quoteCancel" aria-label="取消引用">✕</button>
+  </div>
+  <div class="chips" id="chips" hidden></div>
+  <form class="composer" id="composer">
+    <label class="attach" title="send 相">📷<input type="file" id="fileInput" accept="image/*" hidden></label>
+    <textarea id="input" rows="1" placeholder="打字…" autocomplete="off"></textarea>
+    <button type="submit" id="sendBtn" aria-label="送出">➤</button>
+  </form>
+</div>
+
+<div class="menu" id="msgMenu" hidden>
+  <div class="reacts"></div>
+  <button data-act="quote">↩︎ 引用回覆</button>
+  <button data-act="copy">⧉ 複製</button>
+</div>
+
+<div class="sheet" id="sheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head">
+      <div class="sheet-title" id="sheetTitle"></div>
+      <button id="sheetClose" aria-label="關閉">✕</button>
+    </div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+</div>
+
+<div class="viewer" id="viewer" hidden><img id="viewerImg" alt=""></div>
+
+<script src="/app.js" type="module"></script>
+</body>
+</html>

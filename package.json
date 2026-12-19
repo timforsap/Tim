@@ -1,0 +1,24 @@
+{
+  "name": "pengyou-app",
+  "version": "1.0.0",
+  "description": "朋友 App — 六個有自己生活嘅陪伴角色",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "voices": "node --env-file-if-exists=.env tools/gen_voice_pool.mjs",
+    "check": "node --check server.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/timforsap/Tim.git"
+  },
+  "bugs": {
+    "url": "https://github.com/timforsap/Tim/issues"
+  },
+  "homepage": "https://github.com/timforsap/Tim#readme",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "express": "^5.3.0"
+  },
+  "type": "module",
+  "private": true
+}
