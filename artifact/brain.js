@@ -73,7 +73,7 @@ export async function generateReply(store, charId, mode, images) {
   const prompt = [
     '你而家扮演以下角色，同用戶喺手機 messaging app 傾偈。全程保持角色。',
     personaBlock(c, { voice: false }),
-    dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false }),
+    dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs }),
     `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}`,
     images?.length ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : '',
     mode === 'proactive' ? '而家冇新訊息，輪到你主動 send。' : '而家覆用戶。',
