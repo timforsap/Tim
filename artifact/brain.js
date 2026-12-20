@@ -6,6 +6,7 @@ import { personaBlock, dynamicBlock } from './lib/prompt.js';
 import { hkNow } from './lib/time.js';
 import { uid8 } from './store.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
+import { humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, liveDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 
 const WINDOW = 72;
@@ -34,12 +35,13 @@ function describe(m, name, byId) {
   else if (m.type === 'photo') body = `［send 咗張相：${m.photo?.scene || ''}］${m.text ? ' ' + m.text : ''}`;
   else if (m.type === 'voice') body = `［語音：「${m.text}」］`;
   else if (m.type === 'sticker') body = `［貼圖 ${m.text}］`;
+  else if (m.type === 'letter') body = `［時間膠囊信：${str(m.text).slice(0, 200)}］`;
   else body = m.text;
   const r = m.reactions?.length ? ` ［reaction：${m.reactions.map((x) => (x.by === 'user' ? '用戶' : name) + x.emoji).join(' ')}］` : '';
   return `[${fmt(m.ts)}] ${who}：${q}${body}${r}`;
 }
 
-const TOGETHER = TOGETHER_FORMAT;
+const TOGETHER = TOGETHER_FORMAT + '\n  ' + HUMAN_FORMAT;
 const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式：
 {
   "left_on_read": false（只有動態段落寫咗「已讀不回（今次可選）」先可以 true，true 時 bubbles 要係 []）,
@@ -86,6 +88,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     personaBlock(c, { voice: false }),
     dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive }),
     togetherNotes(c, ensureTogether(st), store.user),
+    humanNotes(c, ensureHuman(st), mode),
     extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '',
     `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}`,
     images?.length ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : '',
@@ -137,6 +140,8 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
       if (b.photo_by_user) m.photo.byUser = true;
       const ld = liveDate(st);
       if (ld && (m.photo.showsFace || m.photo.byUser)) m.photo.outfit = ld.outfit.chosen || ld.outfit.options[0] || '';
+      m.photo.season = seasonOf(hkNow().date);
+      if (st.hairNow && (m.photo.showsFace || m.photo.byUser)) m.photo.hair = st.hairNow;
       if (photoGen) m.photo.status = 'generating'; // app.js 會經 WaveSpeed 連接器生成
       typing = { kind: 'photo', ms: photoGen ? rand(30000, 75000) : rand(12000, 30000) };
     } else if (kind === 'sticker') {
@@ -166,6 +171,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
     if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5), keywords: str(mm.keywords), follow_up_date: str(mm.follow_up_date) }, uid8);
   }
   for (const mm of applyDateOutput(st, out, store.user)) addMemory(st, mm, uid8);
+  for (const mm of applyHumanOutput(st, out, store.user)) addMemory(st, mm, uid8);
   markOutdated(st, (Array.isArray(out.outdated_memory_ids) ? out.outdated_memory_ids : []).map(str));
   markFollowed(st, (Array.isArray(out.followed_up_ids) ? out.followed_up_ids : []).map(str));
   for (const n of Array.isArray(out.thread_notes) ? out.thread_notes : []) {
@@ -203,6 +209,10 @@ export async function lifeTick(store, charId) {
   if (low?.ended) addMemory(st, { text: `我早排「${low.ended.title}」，而家好返`, category: 'my_life', importance: 3 }, uid8);
   if (low?.started) addMemory(st, { text: `我開始「${low.started.title}」：${low.started.desc}`, category: 'my_life', importance: 3 }, uid8);
   const occ = occasionNotes(c, st, store.user, hk);
+  const busy = advanceBusy(c, ensureHuman(st), hk);
+  if (busy?.started) addMemory(st, { text: `我開始「${busy.started.title}」：${busy.started.desc}`, category: 'my_life', importance: 3 }, uid8);
+  if (busy?.ended) addMemory(st, { text: `我忙完「${busy.ended.title}」`, category: 'my_life', importance: 3 }, uid8);
+  const busyText = st.busy ? `你呢排好忙：「${st.busy.title}」${st.busy.desc}（第 ${st.busy.day}/${st.busy.days} 日）→ 計劃同 overrides 要反映（夜晚都要做嘢）。` : busy?.ended ? `你今日終於忙完「${busy.ended.title}」，鬆咗一口氣。` : '';
   const prompt = `你係以下角色。真實時間過咗，你嘅生活繼續行。
 ${personaBlock(c, { voice: false })}
 
@@ -212,7 +222,7 @@ ${personaBlock(c, { voice: false })}
 故事線：
 ${active.map((t) => `- 「${t.title}」進度 ${t.progress}/10 張力 ${t.tension}/10：${t.log.slice(-4).join(' → ')}${t.userAdvice.length ? `｜用戶建議：${t.userAdvice.slice(-3).join('；')}` : ''}`).join('\n')}
 上次心情：${st.mood.label}（${st.mood.cause}）
-${low ? `你嘅狀態：${low.text}\n` : ''}${occ ? `${occ}\n` : ''}最近同用戶傾過（節錄）：
+${low ? `你嘅狀態：${low.text}\n` : ''}${busyText ? `${busyText}\n` : ''}${occ ? `${occ}\n` : ''}最近同用戶傾過（節錄）：
 ${recent || '（冇）'}
 
 淨係回覆一個 JSON object：
@@ -243,7 +253,8 @@ ${recent || '（冇）'}
     if (u.status === 'resolved') {
       th.status = 'resolved';
       th.outcome = str(u.outcome || u.update);
-      st.life.resolved.push({ title: th.title, outcome: th.outcome, date: hk.date });
+      st.life.resolved.push({ title: th.title, outcome: th.outcome, date: hk.date, advice: th.userAdvice.slice(-1)[0] || '' });
+      noteResolvedThread(st, th, hk.date);
       addMemory(st, { text: `我嘅「${th.title}」完結咗：${th.outcome}`, category: 'my_life', importance: 4 }, uid8);
     }
   }

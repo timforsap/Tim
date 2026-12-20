@@ -5,6 +5,7 @@ import { hkNow } from './lib/time.js';
 import { Store } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
+import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
 import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
@@ -116,6 +117,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${esc(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
     else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
     else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
+    else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${esc(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${esc(m.text)}</div>`; }
     else inner += esc(m.text);
     const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
     const read = m.readAt && m.readAt <= now;
@@ -221,6 +223,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const now = Date.now();
     if (!last || now - last.deliverAt < 3 * 3600000) return false;
     if (now - st.lastProactiveAt < (7 - (st.settings.traits.initiative || 3)) * 3600000) return false;
+    if (st.busy && now - st.lastProactiveAt < 12 * 3600000) return false; // 忙碌期少啲主動搵你
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
     const lastPro = [...msgs].reverse().find((m) => m.proactive);
     if (lastPro && (!lastUser || lastUser.ts < lastPro.ts)) return false; // 唔會連續 send 冇回應嘅主動訊息
@@ -240,7 +243,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
     const lastPro = [...msgs].reverse().find((m) => m.proactive);
     if (lastPro && (!lastUser || lastUser.ts < lastPro.ts) && now - lastPro.ts < 6 * 3600000) return null;
-    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
+    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || dueHumanSpecial(c, ensureHuman(st), store.user, msgs.slice(-300), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
   }
 
   // 約會：唔受「20 分鐘冇人講嘢」限制（約會期間佢會主動 send 現場相）
@@ -302,9 +305,17 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         store.saveMessages(id, [tm]);
         st.lastThrowbackAt = t;
       }
-      await generateReply(store, id, mode, images, { seed: special?.seed, photoGen, photoCapped });
+      if (special?.sub === 'capsule-open' && st.capsule) {
+        // 時間膠囊：先 send 封信原文
+        const t = Date.now();
+        const lm = store.pushMessage(id, { role: 'char', type: 'letter', text: st.capsule.text, letterAt: st.capsule.writtenAt, typingFrom: t, typingKind: 'typing', deliverAt: t + 5000, ts: t + 5000, proactive: true, reactions: [] });
+        store.saveMessages(id, [lm]);
+      }
+      const seed = special ? special.seed + occasionExtra(st, special) : undefined;
+      await generateReply(store, id, mode, images, { seed, photoGen, photoCapped });
       startPhotos(id);
       if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
+      else if (special?.sub) { markHumanDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'throwback') { st.occasions[special.key] = Date.now(); store.saveChar(id); }
       else if (special) { markSpecialDone(st, special); store.saveChar(id); }
       delete S.images[id];
@@ -425,13 +436,17 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
       body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
       if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
+      ensureHuman(st);
+      if (st.capsule) body += `<h3>時間膠囊</h3><div class="card"><div class="t">${st.capsule.opened ? '💌 已經打開' : `🔒 ${esc(mdLabel(hkNow(st.capsule.openAt).date))} 先開得`}</div><div class="s">${esc(fmtDay(st.capsule.writtenAt))} 寫${st.capsule.opened ? '' : '，佢唔肯講寫咗咩'}</div></div>`;
+      if (TEACH[c.id] && st.lessons.length) body += `<h3>佢教過你嘅${esc(TEACH[c.id].replace(/（.*）/, ''))}</h3>${st.lessons.slice().reverse().map((l) => `<div class="card"><div class="t">${esc(l.word)}</div><div class="s">${esc(l.meaning)}${l.quizzed ? ' · 考過你' : ''}</div></div>`).join('')}`;
       if (st.objects.length) body += `<h3>佢擺住嘅嘢</h3>${st.objects.slice().reverse().map((o) => `<div class="card"><div class="t">🎁 ${esc(o.name)}</div><div class="s">${esc(o.from)}</div></div>`).join('')}`;
     } else {
       const L = st.life;
       if (st.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(st.lowPoint.title)}</div><div class="s">第 ${st.lowPoint.day}/${st.lowPoint.days} 日</div></div>`;
       body += `<h3>今日</h3>${L.today ? `<div class="card"><div class="t">${esc(L.today.plan)}</div><div class="s">精力 ${L.today.energy}/10</div>${L.today.events.map((e) => `<div class="s">· ${esc(e)}</div>`).join('')}</div>` : '<div class="empty">今日狀態未生成（同佢傾過、佢醒咗之後會有）</div>'}`;
       body += `<h3>進行中嘅事</h3>${L.threads.filter((t) => t.status === 'active').map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="bar"><i style="width:${t.progress * 10}%"></i></div><div class="s">${esc(t.log[t.log.length - 1])}</div></div>`).join('')}`;
-      if (L.resolved.length) body += `<h3>已經完結</h3>${L.resolved.slice().reverse().map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="s">${esc(t.outcome)}（${esc(t.date)}）</div></div>`).join('')}`;
+      if (L.resolved.length) body += `<h3>佢嘅人生時間線</h3><div class="timeline">${L.resolved.slice().reverse().map((t) => `<div class="card"><div class="t">${esc(t.title)} <span class="s">${esc(t.date)}</span></div><div class="s">${esc(t.outcome)}</div>${t.advice ? `<div class="s you">💬 你話過：${esc(t.advice)}</div>` : ''}</div>`).join('')}</div>`;
+      if (st.busy) body = `<div class="card low"><div class="t">⏳ 佢呢排好忙：${esc(st.busy.title)}</div><div class="s">第 ${st.busy.day}/${st.busy.days} 日</div></div>` + body;
       body += `<h3>佢嘅圈子</h3><div class="circle">${L.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
       const secrets = st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean);
       if (secrets.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
