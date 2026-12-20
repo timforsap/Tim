@@ -3,7 +3,7 @@ import { CHARACTERS, CHAR_BY_ID, stageFor } from './lib/characters.js';
 import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store } from './store.js';
-import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
+import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
 import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
@@ -330,7 +330,23 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       store.saveChar(id);
     }
     if (st.pending) return process(id, {}); // 生成期間用戶又 send 咗
-    maybeSummarize(store, id).catch((e) => console.warn('[summary]', e));
+    upkeep(id);
+  }
+
+  // 背景記憶維護（每個角色一條隊）：六格摘要 → 補寫日誌 → 每週整理
+  const upkeepAt = {};
+  const upkeepRun = {};
+  function upkeep(id) {
+    if (upkeepRun[id]) return upkeepRun[id];
+    const throttled = Date.now() - (upkeepAt[id] || 0) < 10 * 60000;
+    upkeepRun[id] = (async () => {
+      try { await maybeSummarize(store, id); } catch (e) { console.warn('[summary]', e); }
+      if (throttled) return;
+      upkeepAt[id] = Date.now();
+      try { await maybeJournal(store, id); } catch (e) { console.warn('[journal]', e); }
+      try { await maybeConsolidate(store, id); } catch (e) { console.warn('[consolidate]', e); }
+    })().finally(() => { delete upkeepRun[id]; });
+    return upkeepRun[id];
   }
 
   function armTimer(id, ms) {
@@ -396,6 +412,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     renderMessages(true);
     markSeen();
     process(id, { open: true });
+    setTimeout(() => upkeep(id), 4000);
   }
 
   // ── 面板 ──
@@ -462,7 +479,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   const SUM = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
   const CAT = { user_fact: '關於你', preference: '喜好', event: '事件', promise: '承諾', us: '我哋', inside_joke: '笑話', my_life: '佢嘅事', fact: '事實' };
 
-  const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。';
+  const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。佢每晚會寫一篇日誌（你問「琴日／上個禮拜／3月5號講過咩」佢翻得返），記住你生活入面嘅人同事，每個禮拜整理一次記憶（合併重複、標走過時；📌 唔會郁）。';
 
   function memRowHTML(m) {
     const meta = `${CAT[m.category] || esc(m.category)} · ${'★'.repeat(m.importance)}${m.outdated ? ' · 已過時' : ''}`;
@@ -502,7 +519,18 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const mems = [...st.memories].sort((a, b) => (b.updated || b.ts) - (a.updated || a.ts));
     let html = '<h3>摘要（佢腦入面嘅六格）</h3>';
     for (const [k, l] of Object.entries(SUM)) html += `<div class="field"><label for="sum-${k}">${l}</label><textarea id="sum-${k}" data-sum="${k}">${esc(st.summary[k])}</textarea></div>`;
-    html += `<button class="btn" id="saveSummary" type="button">儲存摘要</button><h3>記憶（${mems.length}）</h3>`;
+    html += `<button class="btn" id="saveSummary" type="button">儲存摘要</button>`;
+    const ppl = [...(st.people || [])].sort((a, b) => (a.lastMentioned < b.lastMentioned ? 1 : -1));
+    const evs = (st.events || []).filter((e) => e.status !== 'done');
+    html += `<h3>你生活入面嘅人（${ppl.length}）</h3>`;
+    html += ppl.length ? ppl.map((p, i) => `<div class="card person" data-pi="${esc(p.name)}"><b>${esc(p.name)}</b>${p.relation && p.relation !== p.name ? ` <span class="s">${esc(p.relation)}</span>` : ''}<div class="s">${esc(p.notes.slice(-3).map((n) => n.text).join('；') || '—')}</div><button type="button" class="mini" data-pdel>刪</button></div>`).join('') : '<div class="empty">你提起老闆、同事、屋企人，佢會記低。</div>';
+    if (evs.length) html += `<h3>你進行中嘅事</h3>` + evs.map((e) => `<div class="card"><b>${esc(e.title)}</b>${e.when ? ` <span class="s">${esc(e.when)}</span>` : ''}<div class="s">${esc(e.note || '')}</div></div>`).join('');
+    const js = Object.values(store.journalsFor(id)).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14);
+    html += `<h3>佢嘅日誌（最近 ${js.length} 篇）</h3>`;
+    html += js.length ? js.map((j) => `<div class="card journal"><div class="s">${esc(j.date)}${j.mood ? ` · 你：${esc(j.mood)}` : ''}</div>${esc(j.text)}</div>`).join('') : '<div class="empty">每晚傾完，第二日佢會補寫一篇。</div>';
+    const lastC = (st.consolidations || []).slice(-1)[0];
+    if (lastC) html += `<p class="note">上次整理記憶：${esc(lastC.date)}（合併 ${lastC.removed} → ${lastC.merged} 條，標走過時 ${lastC.outdated} 條）</p>`;
+    html += `<h3>記憶（${mems.length}）</h3>`;
     html += mems.length ? mems.map(memRowHTML).join('') : '<div class="empty">仲未有記憶。</div>';
     html += `<p class="note">${MEM_NOTE}</p>`;
     openSheet(`${st.settings.displayName} · 記憶`, html);
@@ -512,6 +540,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       store.saveChar(id);
       e.target.textContent = '已儲存 ✓';
     };
+    body.querySelectorAll('.person [data-pdel]').forEach((b) => (b.onclick = () => {
+      if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = '確定？'; return; }
+      const name = b.closest('.person').dataset.pi;
+      st.people = st.people.filter((p) => p.name !== name);
+      store.saveChar(id);
+      b.closest('.person').remove();
+    }));
     body.querySelectorAll('.mem').forEach((row) => {
       const m = st.memories.find((x) => x.id === row.dataset.mid);
       row.querySelector('[data-save]').onclick = (e) => { m.text = row.querySelector('.mtext').textContent.trim().slice(0, 500); m.updated = Date.now(); store.saveChar(id); e.target.textContent = '✓'; };

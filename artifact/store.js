@@ -43,6 +43,9 @@ export function freshCharacter(c) {
     places: [], // 我哋嘅地方
     objects: [], // 佢擺住嘅嘢（例如約會紀念品）
     photoPrefs: [], // 用戶對佢啲相嘅反應
+    people: [], // 你生活入面嘅人（lib/journal.js）
+    events: [], // 你生活入面進行中嘅事
+    lastConsolidated: 0, // 上次每週整理記憶
     msgCount: 0,
     settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false, spicy: false },
   };
@@ -77,6 +80,7 @@ export class Store {
     this.queues = new Map();
     this.refs = {}; // charId -> 定妝照 { assetId, url, at }（獨立 doc：ref.<id>；相本身喺 assets）
     this.refCands = {}; // charId -> 今次生成嘅候選（唔存）
+    this.journals = {}; // charId -> { 'YYYY-MM-DD': 日誌 }（每月一份 doc：journal.<id>.<YYYY-MM>）
   }
 
   async init() {
@@ -111,6 +115,10 @@ export class Store {
     const docs = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
     if (docs.profile) this.user = { ...freshUser(), ...clone(docs.profile) };
     for (const [k, v] of Object.entries(docs)) if (k.startsWith('ref.') && v?.assetId) this.refs[k.slice(4)] = clone(v);
+    for (const [k, v] of Object.entries(docs)) {
+      const m = /^journal\.([^.]+)\.\d{4}-\d{2}$/.exec(k);
+      if (m && v?.items) Object.assign((this.journals[m[1]] ||= {}), clone(v.items));
+    }
     for (const c of CHARACTERS) {
       const st = docs['char.' + c.id];
       if (!st) {
@@ -190,6 +198,17 @@ export class Store {
     return run();
   }
 
+  journalsFor(charId) {
+    return (this.journals[charId] ||= {});
+  }
+
+  saveJournal(charId, entry) {
+    const j = this.journalsFor(charId);
+    j[entry.date] = entry;
+    const month = entry.date.slice(0, 7);
+    return this.write(`journal.${charId}.${month}`, () => ({ items: Object.fromEntries(Object.entries(j).filter(([d]) => d.startsWith(month))) }));
+  }
+
   setRef(charId, ref) {
     this.refs[charId] = ref;
     return this.write('ref.' + charId, () => clone(this.refs[charId]));
@@ -267,7 +286,7 @@ export class Store {
 
   exportAll() {
     const characters = {};
-    for (const c of CHARACTERS) characters[c.id] = { state: clone(this.chars[c.id]), messages: clone(this.archiveFor(c.id)) };
+    for (const c of CHARACTERS) characters[c.id] = { state: clone(this.chars[c.id]), messages: clone(this.archiveFor(c.id)), journals: clone(this.journalsFor(c.id)) };
     return toPortable({ user: clone(this.user), characters, source: 'claude.ai' });
   }
 
@@ -292,6 +311,7 @@ export class Store {
       this.saveChar(c.id);
       const chunks = Math.ceil(msgs.length / CHUNK);
       for (let i = 0; i < chunks; i++) this.write(`msgs.${c.id}.${i}`, () => ({ items: msgs.slice(i * CHUNK, (i + 1) * CHUNK) }));
+      for (const e of Object.values(x.journals || {})) if (e?.date && e.text) this.saveJournal(c.id, e);
     }
     return Object.keys(data.characters).length;
   }

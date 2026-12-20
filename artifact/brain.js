@@ -8,6 +8,7 @@ import { uid8 } from './store.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, liveDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
+import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
 
 const WINDOW = 72;
 const MEMORY_BUDGET = 48;
@@ -54,6 +55,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
      "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false, "photo_by_user": false（只有約會時「用戶幫你影嘅相」先 true）}
   ],
   ${TOGETHER}
+  ${PEOPLE_FORMAT}
   "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
   "affinity_delta": -3 至 3,
   "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "follow_up_date": "YYYY-MM-DD 或者空"}],
@@ -82,6 +84,9 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   const memories = retrieve(st, msgs.slice(-12).map((m) => m.text || m.photoDesc || '').join(' '), MEMORY_BUDGET);
 
   const allowLeave = leaveOnReadAllowed(c, st, store.user, mode, msgs);
+  const today = hkNow().date;
+  const userQuery = msgs.filter((m) => m.role === 'user').slice(-3).map((m) => m.text || '').join(' ');
+  const journals = relevantJournals(store.journalsFor(charId), userQuery, today);
   const archive = mode === 'proactive' ? [] : searchArchive(store.archiveFor(charId), msgs.filter((m) => m.role === 'user').slice(-2).map((m) => m.text || '').join(' '), { window: WINDOW });
   const prompt = [
     '你而家扮演以下角色，同用戶喺手機 messaging app 傾偈。全程保持角色。',
@@ -89,6 +94,8 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive }),
     togetherNotes(c, ensureTogether(st), store.user),
     humanNotes(c, ensureHuman(st), mode),
+    peopleNotes(ensurePeople(st), userQuery, today),
+    journalNotes(journals, today),
     extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '',
     `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}`,
     images?.length ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : '',
@@ -172,6 +179,8 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   }
   for (const mm of applyDateOutput(st, out, store.user)) addMemory(st, mm, uid8);
   for (const mm of applyHumanOutput(st, out, store.user)) addMemory(st, mm, uid8);
+  applyPeopleUpdates(st, out.people_updates, hkNow().date);
+  applyEventUpdates(st, out.event_updates, hkNow().date);
   markOutdated(st, (Array.isArray(out.outdated_memory_ids) ? out.outdated_memory_ids : []).map(str));
   markFollowed(st, (Array.isArray(out.followed_up_ids) ? out.followed_up_ids : []).map(str));
   for (const n of Array.isArray(out.thread_notes) ? out.thread_notes : []) {
@@ -293,4 +302,73 @@ ${chunk}
   for (const k of Object.keys(st.summary)) if (typeof out[k] === 'string') st.summary[k] = out[k].slice(0, 2000);
   st.summarizedUpTo = lastN;
   store.saveChar(charId);
+}
+
+// ── 每日日誌：補寫之前日子（今日唔寫，等聽日） ──
+export async function maybeJournal(store, charId) {
+  const st = ensurePeople(store.chars[charId]);
+  const all = store.archiveFor(charId);
+  const days = journalDaysMissing(all, store.journalsFor(charId), hkNow().date);
+  if (!days.length) return 0;
+  const sample = await getSample();
+  if (!sample) return 0;
+  const c = CHAR_BY_ID[charId];
+  const byId = Object.fromEntries(all.map((m) => [m.id, m]));
+  let n = 0;
+  for (const date of days) {
+    const lines = messagesOn(all, date).map((m) => describe(m, c.name, byId)).join('\n').slice(-14000);
+    const prev = Object.values(store.journalsFor(charId)).filter((j) => j.date < date).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-2);
+    const prompt = `你係「${c.name}」（${c.fullName}）。每晚瞓前你會喺手機寫幾句日誌，記低今日同用戶傾過咩。用你自己把聲（${c.langLabel}），第一身：「我」= ${c.name}，「佢」= 用戶。只寫對話入面真係有嘅嘢，唔好作。
+
+${prev.length ? `之前幾篇：\n${prev.map((j) => `- ${j.date}：${j.text}`).join('\n')}\n\n` : ''}佢生活入面已知嘅人：${st.people.map((p) => p.name + (p.relation ? `（${p.relation}）` : '')).join('、') || '（未有）'}
+
+${date} 嘅對話：
+${lines}
+
+淨係回覆一個 JSON object：
+${JOURNAL_FORMAT}`;
+    const out = await sample.json(prompt, { cache: false, modelTier: 'default' });
+    const entry = normalizeJournal(out, date);
+    if (!entry) continue;
+    store.saveJournal(charId, entry);
+    applyPeopleUpdates(st, out.people, date);
+    applyEventUpdates(st, out.events, date);
+    n++;
+  }
+  if (n) store.saveChar(charId);
+  return n;
+}
+
+// ── 每週整理記憶：合併重複、標走過時（📌 唔郁） ──
+export async function maybeConsolidate(store, charId) {
+  const st = ensurePeople(store.chars[charId]);
+  if (!consolidationDue(st)) return null;
+  const sample = await getSample();
+  if (!sample) return null;
+  const c = CHAR_BY_ID[charId];
+  const today = hkNow().date;
+  const recentJ = Object.values(store.journalsFor(charId)).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-7);
+  const prompt = `你係「${c.name}」。每個禮拜你會靜靜地整理一次腦入面關於用戶同你自己嘅記憶，好似人瞓覺時整理記憶咁。今日係 ${today}。
+
+要做：
+1. 將講緊同一件事、重複或者零碎嘅記憶合併做一句（例如三句講佢老闆嘅 → 一句）。合併後要保留所有具體細節（名、日子、地方、數字），唔好加新嘢。
+2. 標出已經唔再啱嘅（例如佢轉咗工、已經完成咗嘅承諾、搬咗屋之前嘅地址）。唔肯定就唔好標。
+3. 整理佢生活入面嘅人同進行中嘅事。
+冇嘢要改就俾空 list。唔好合併唔同事嘅記憶。
+
+記憶（#編號 [類別｜重要性｜日子] 內容）：
+${consolidationInput(st)}
+
+而家人物表：
+${st.people.map((p) => `- ${p.name}（${p.relation || '?'}）：${p.notes.map((n) => n.text).join('；')}`).join('\n') || '（冇）'}
+進行中：
+${st.events.filter((e) => e.status !== 'done').map((e) => `- ${e.title}（${e.status}${e.when ? ' ' + e.when : ''}）：${e.note}`).join('\n') || '（冇）'}
+${recentJ.length ? `\n呢個禮拜嘅日誌：\n${recentJ.map((j) => `- ${j.date}：${j.text}`).join('\n')}\n` : ''}
+淨係回覆一個 JSON object：
+${CONSOLIDATE_FORMAT}`;
+  const out = await sample.json(prompt, { cache: false, modelTier: 'default' });
+  if (!out || typeof out !== 'object') return null;
+  const res = applyConsolidation(st, out, uid8, today);
+  store.saveChar(charId);
+  return res;
 }
