@@ -2,6 +2,7 @@
 // 每個角色一份狀態 doc；訊息每 120 個一份 chunk doc（doc 有 256 KiB 上限）。
 // 冇 db（例如未登入）就用記憶體，並顯示提示。
 import { CHARACTERS } from './lib/characters.js';
+import { hkNow } from './lib/time.js';
 import { toPortable, parsePortable } from './lib/backup.js';
 
 export const CHUNK = 120;
@@ -38,13 +39,17 @@ export function freshCharacter(c) {
     leftOnRead: null,
     feedback: [], // 用戶標咗「唔似佢」
     userHint: null, // 用戶喺呢個角色度講過自己狀態
+    dates: [], // 約會（lib/together.js）
+    places: [], // 我哋嘅地方
+    objects: [], // 佢擺住嘅嘢（例如約會紀念品）
+    photoPrefs: [], // 用戶對佢啲相嘅反應
     msgCount: 0,
     settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false, spicy: false },
   };
 }
 
 export function freshUser() {
-  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true };
+  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true, photoCap: 0, photoStats: null, mishaps: true, fuzzyMemory: true };
 }
 
 // additive：補返新欄位，唔改舊數據
@@ -194,6 +199,31 @@ export class Store {
     delete this.refs[charId];
     this.queues.delete('ref.' + charId);
     if (this.db) await this.col().doc('ref.' + charId).delete().catch((e) => console.warn('[ref]', e));
+  }
+
+  // 相片開支（估計）：今個月、今日
+  photoStats() {
+    const d = hkNow().date;
+    let s = this.user.photoStats;
+    if (!s || s.month !== d.slice(0, 7)) s = { month: d.slice(0, 7), count: 0, usd: 0, refs: 0, day: d, dayCount: 0 };
+    if (s.day !== d) Object.assign(s, { day: d, dayCount: 0 });
+    return (this.user.photoStats = s);
+  }
+
+  addPhotoCost(usd, { ref = false } = {}) {
+    const s = this.photoStats();
+    s.usd = Math.round((s.usd + usd) * 10000) / 10000;
+    if (ref) s.refs += 1;
+    else {
+      s.count += 1;
+      s.dayCount += 1;
+    }
+    this.saveUser();
+  }
+
+  photoCapReached() {
+    const cap = Number(this.user.photoCap) || 0;
+    return cap > 0 && this.photoStats().dayCount >= cap;
   }
 
   saveUser() {

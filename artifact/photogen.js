@@ -1,7 +1,7 @@
 // 真實相片（claude.ai 版）：經你喺 claude.ai 加咗嘅 WaveSpeed 連接器生成。
 // 流程同 server 版一樣：有定妝照就用 edit 模型跟住張臉畫；唔出樣嘅相唔帶參考；四個模型依次試。
 // 相用 base64 返嚟，存喺你私人嘅 artifact 儲存（assets），唔經任何外部網址。
-import { MODEL_INFO, DEFAULT_CHAIN, buildImagePrompt, refPrompt, promptWithAvoid } from './lib/photoprompt.js';
+import { MODEL_INFO, DEFAULT_CHAIN, buildImagePrompt, refPrompt, promptWithAvoid, modelPrice } from './lib/photoprompt.js';
 
 export const SERVER = 'Wavespeed MCP';
 const NO_CACHE = { cache: false };
@@ -146,6 +146,7 @@ export async function resumeCharPhoto(store, c, m) {
 }
 
 async function finish(store, c, m, blob, model) {
+  store.addPhotoCost(modelPrice(model));
   const up = await store.uploadPhoto(blob);
   if (!up) throw new Error('存唔到相（呢個畫面冇儲存空間）');
   m.photo.url = up.url;
@@ -165,6 +166,7 @@ export async function generateRefCandidates(store, c, n = 4) {
   const items = [];
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
+    store.addPhotoCost(modelPrice(r.value.model), { ref: true });
     const up = await store.uploadPhoto(r.value.blob);
     if (!up) throw new Error('存唔到相（呢個畫面冇儲存空間）');
     items.push({ ...up, small: await toDataUri(r.value.blob) });
@@ -183,4 +185,18 @@ export function pickRef(store, cid, i) {
   refCache.set(it.assetId, it.small);
   store.setRef(cid, { url: it.url, assetId: it.assetId, at: Date.now() });
   return true;
+}
+
+// WaveSpeed 餘額（US$）；攞唔到就 null
+export async function photoBalance() {
+  try {
+    const mcp = await getMcp();
+    if (!mcp) return null;
+    const p = parse((await mcp.callTool(SERVER, 'get_balance', {}, NO_CACHE)).payload);
+    const b = Number(p.balance);
+    return Number.isFinite(b) ? b : null;
+  } catch (e) {
+    console.warn('[balance]', e);
+    return null;
+  }
 }

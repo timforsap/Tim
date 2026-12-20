@@ -4,7 +4,8 @@ import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
-import { photoGenStatus, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
+import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
+import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
 {
@@ -44,7 +45,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function avatarHTML(c, pres, size) {
     const name = store.chars[c.id].settings.displayName || c.name;
-    return `<div class="avatar" style="background:linear-gradient(140deg, ${c.color}, #2a2f35);width:${size}px;height:${size}px">${esc([...name][0])}<span class="dot ${pres.status}"></span></div>`;
+    const ref = store.refs[c.id];
+    const face = ref ? `<img class="face" src="${esc(ref.url)}" alt="">` : esc([...name][0]); // 有定妝照就用佢做頭像
+    return `<div class="avatar" style="background:linear-gradient(140deg, ${c.color}, #2a2f35);width:${size}px;height:${size}px">${face}<span class="dot ${pres.status}"></span></div>`;
   }
 
   // ── 畫面 ──
@@ -237,7 +240,15 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
     const lastPro = [...msgs].reverse().find((m) => m.proactive);
     if (lastPro && (!lastUser || lastUser.ts < lastPro.ts) && now - lastPro.ts < 6 * 3600000) return null;
-    return dueSpecial(c, st, store.user, msgs.slice(-120), now);
+    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
+  }
+
+  // 約會：唔受「20 分鐘冇人講嘢」限制（約會期間佢會主動 send 現場相）
+  function dateDue(c, st) {
+    if (st.pending) return null;
+    if (presence(c, st).status === 'asleep') return null;
+    if (!store.msgs[c.id].some((m) => m.role === 'user')) return null;
+    return dueDateSpecial(c, ensureTogether(st), store.user);
   }
 
   function handleError(e, id) {
@@ -272,7 +283,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const ready = p.status !== 'asleep' && (st.pending.dueAt == null || st.pending.dueAt <= Date.now());
       if (ready) mode = st.pending.mode;
       else if (st.pending.dueAt) armTimer(id, st.pending.dueAt - Date.now());
-    } else if ((special = specialDue(c, st))) mode = 'proactive';
+    } else if ((special = dateDue(c, st) || specialDue(c, st))) mode = 'proactive';
     else if (open && proactiveDue(c, st)) mode = 'proactive';
     if (!mode) return;
 
@@ -281,10 +292,21 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     S.busy.add(id);
     const images = S.images[id];
     try {
-      const photoGen = store.user.photoGen !== false && (await photoGenStatus()).ok;
-      await generateReply(store, id, mode, images, { seed: special?.seed, photoGen });
+      const photoCapped = store.photoCapReached();
+      const photoGen = store.user.photoGen !== false && !photoCapped && (await photoGenStatus()).ok;
+      if (special?.kind === 'throwback') {
+        // 舊相回憶：send 返同一張相（唔使再生成、唔使錢）
+        const t = Date.now();
+        const old = special.photo;
+        const tm = store.pushMessage(id, { role: 'char', type: 'photo', text: '', photo: { scene: old.photo.scene, url: old.photo.url, assetId: old.photo.assetId, showsFace: old.photo.showsFace, throwback: old.id, status: 'done' }, typingFrom: t, typingKind: 'photo', deliverAt: t + 4000, ts: t + 4000, proactive: true, reactions: [] });
+        store.saveMessages(id, [tm]);
+        st.lastThrowbackAt = t;
+      }
+      await generateReply(store, id, mode, images, { seed: special?.seed, photoGen, photoCapped });
       startPhotos(id);
-      if (special) { markSpecialDone(st, special); store.saveChar(id); }
+      if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
+      else if (special?.kind === 'throwback') { st.occasions[special.key] = Date.now(); store.saveChar(id); }
+      else if (special) { markSpecialDone(st, special); store.saveChar(id); }
       delete S.images[id];
       S.error = null;
       S.retry = null;
@@ -375,13 +397,35 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function openAlbum(tab = 'photos') {
     const c = CHAR_BY_ID[S.active];
-    const st = store.chars[c.id];
-    const tabs = `<div class="tabs"><button data-tab="photos" class="${tab === 'photos' ? 'on' : ''}">相片</button><button data-tab="life" class="${tab === 'life' ? 'on' : ''}">佢嘅生活</button></div>`;
+    const st = ensureTogether(store.chars[c.id]);
+    const T = [['photos', '相片'], ['byme', '你幫佢影'], ['us', '回憶'], ['life', '佢嘅生活']];
+    const tabs = `<div class="tabs">${T.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     let body = '';
+    const herPhotos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char' && !m.photo?.throwback);
+    const monthOf = (m) => { const d = hkNow(m.deliverAt).date; return `${d.slice(0, 4)} 年 ${+d.slice(5, 7)} 月`; };
+    const cell = (p) => `<div>${charPhotoHTML(p, { album: true })}<div class="cap">${esc(p.text)}</div><div class="when">${esc(fmtDay(p.deliverAt))}</div></div>`;
+    const byMonth = (list) => {
+      const groups = [];
+      for (const p of list.slice().reverse()) {
+        const k = monthOf(p);
+        if (!groups.length || groups[groups.length - 1].k !== k) groups.push({ k, items: [] });
+        groups[groups.length - 1].items.push(p);
+      }
+      return groups.map((g) => `<h3>${esc(g.k)}</h3><div class="grid">${g.items.map(cell).join('')}</div>`).join('');
+    };
     if (tab === 'photos') {
-      const photos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char').reverse();
-      body = photos.length ? `<div class="grid">${photos.map((p) => `<div>${charPhotoHTML(p, { album: true })}<div class="cap">${esc(p.text)}</div></div>`).join('')}</div>` : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
-      body += '<p class="note">真實相片經你嘅 WaveSpeed 連接器生成（設定入面可以熄）；生成唔到嘅相以「相片描述」顯示。</p>';
+      body = herPhotos.length ? byMonth(herPhotos) : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
+      body += '<p class="note">長按佢張相可以話「好靚」「再影一張」「呢件衫正」，佢會記住你鍾意咩相。生成唔到嘅相以「相片描述」顯示。</p>';
+    } else if (tab === 'byme') {
+      const mine = herPhotos.filter((m) => m.photo?.byUser);
+      body = mine.length ? byMonth(mine) : '<div class="empty">約會嗰陣「你幫佢影」嘅相會喺度。約佢出街先啦。</div>';
+    } else if (tab === 'us') {
+      const up = upcomingDate(st);
+      const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
+      body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
+      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
+      if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
+      if (st.objects.length) body += `<h3>佢擺住嘅嘢</h3>${st.objects.slice().reverse().map((o) => `<div class="card"><div class="t">🎁 ${esc(o.name)}</div><div class="s">${esc(o.from)}</div></div>`).join('')}`;
     } else {
       const L = st.life;
       if (st.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(st.lowPoint.title)}</div><div class="s">第 ${st.lowPoint.day}/${st.lowPoint.days} 日</div></div>`;
@@ -492,6 +536,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <h3>真實相片</h3>
       <label class="toggle"><span>用 WaveSpeed 生成相<small>六個角色共用。每張大約 US$0.05–0.06（約 HK$0.35–0.46），由你嘅 WaveSpeed 帳戶扣。熄咗就只係顯示相片描述。</small></span><input type="checkbox" id="setPhotoGen" ${u.photoGen !== false ? 'checked' : ''}></label>
       <p class="note" id="pgStatus">檢查緊連接器…</p>
+      <p class="note" id="pgStats"></p>
+      <div class="field"><label for="setCap">每日最多幾多張相（0 = 唔限）</label><input type="number" id="setCap" min="0" max="200" value="${Number(u.photoCap) || 0}"></div>
+      <h3>似真人</h3>
+      <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。六個角色共用。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
+      <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>
       <div id="refBox"></div>
       <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
       <h3>關於你（六個角色都知道）</h3>
@@ -506,6 +555,12 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     openSheet(`${s.displayName} · 設定`, html);
     const body = $('#sheetBody');
     body.querySelector('#setSpicy').onchange = (e) => { s.spicy = e.target.checked; store.saveChar(id); renderChips(); };
+    body.querySelector('#setMishaps').onchange = (e) => { u.mishaps = e.target.checked; store.saveUser(); };
+    body.querySelector('#setFuzzy').onchange = (e) => { u.fuzzyMemory = e.target.checked; store.saveUser(); };
+    body.querySelector('#setCap').onchange = (e) => { u.photoCap = Math.max(0, Math.min(200, Math.round(+e.target.value || 0))); e.target.value = u.photoCap; store.saveUser(); };
+    const ps = store.photoStats();
+    body.querySelector('#pgStats').textContent = `今個月：${ps.count} 張相${ps.refs ? `＋${ps.refs} 張定妝照候選` : ''}，大約 US$${ps.usd.toFixed(2)}（約 HK$${(ps.usd * 7.8).toFixed(1)}，估計）。今日 ${ps.dayCount} 張。`;
+    photoBalance().then((b) => { const el = body.querySelector('#pgStats'); if (el && b != null) el.textContent += ` WaveSpeed 餘額：US$${b.toFixed(2)}${b < 1 ? '（就快用完，可以去 wavespeed.ai 增值）' : ''}`; });
     body.querySelector('#setPhotoGen').onchange = (e) => { u.photoGen = e.target.checked; store.saveUser(); };
     photoGenStatus(true).then((r) => {
       const el = body.querySelector('#pgStatus');
@@ -609,6 +664,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const fbBtn = menu.querySelector('[data-act="fb"]');
     fbBtn.hidden = mm?.role !== 'char';
     fbBtn.textContent = mm?.fb ? '👎 取消「唔似佢」' : '👎 唔似佢';
+    const pr = menu.querySelector('.photoreacts');
+    const isHerPhoto = mm?.role === 'char' && mm.type === 'photo';
+    pr.hidden = !isHerPhoto;
+    if (isHerPhoto) pr.innerHTML = Object.entries(PHOTO_REACTIONS).map(([k, v]) => `<button type="button" data-preact="${k}">${v.label}</button>`).join('');
     menu.hidden = false;
     menu.style.left = Math.min(Math.max(8, x - menu.offsetWidth / 2), innerWidth - menu.offsetWidth - 8) + 'px';
     menu.style.top = Math.min(Math.max(8, y - menu.offsetHeight - 10), innerHeight - menu.offsetHeight - 8) + 'px';
@@ -662,8 +721,16 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const m = store.msgs[S.active].find((x) => x.id === menu.dataset.id);
       const react = e.target.closest('[data-react]');
       const act = e.target.closest('[data-act]')?.dataset.act;
+      const preact = e.target.closest('[data-preact]')?.dataset.preact;
       menu.hidden = true;
       if (!m) return;
+      if (preact) {
+        // 對佢張相有反應：記低佢鍾意咩相，再引用張相講出嚟
+        addPhotoPref(store.chars[S.active], m, preact);
+        S.quote = m;
+        send(PHOTO_REACTIONS[preact].text);
+        return;
+      }
       if (react) {
         const mine = (m.reactions || []).find((r) => r.by === 'user');
         const emoji = mine?.emoji === react.dataset.react ? '' : react.dataset.react;
@@ -705,7 +772,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     setInterval(renderSwitcher, 5000);
     // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
     setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); $('#userStatus').value = store.user.status; } }, 60000);
-    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
+    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || dateDue(c, store.chars[c.id]) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
   }
   main();
 }

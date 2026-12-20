@@ -6,6 +6,7 @@ import { personaBlock, dynamicBlock } from './lib/prompt.js';
 import { hkNow } from './lib/time.js';
 import { uid8 } from './store.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
+import { togetherNotes, applyDateOutput, liveDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 
 const WINDOW = 72;
 const MEMORY_BUDGET = 48;
@@ -38,6 +39,7 @@ function describe(m, name, byId) {
   return `[${fmt(m.ts)}] ${who}：${q}${body}${r}`;
 }
 
+const TOGETHER = TOGETHER_FORMAT;
 const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式：
 {
   "left_on_read": false（只有動態段落寫咗「已讀不回（今次可選）」先可以 true，true 時 bubbles 要係 []）,
@@ -47,8 +49,9 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   "reaction": "對用戶最後一個訊息加嘅 emoji，大部分時候留空字串",
   "bubbles": [
     {"kind": "text|photo|sticker", "text": "訊息；photo 就係 caption；sticker 係一兩個 emoji",
-     "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false}
+     "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false, "photo_by_user": false（只有約會時「用戶幫你影嘅相」先 true）}
   ],
+  ${TOGETHER}
   "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
   "affinity_delta": -3 至 3,
   "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "follow_up_date": "YYYY-MM-DD 或者空"}],
@@ -82,6 +85,8 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     '你而家扮演以下角色，同用戶喺手機 messaging app 傾偈。全程保持角色。',
     personaBlock(c, { voice: false }),
     dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive }),
+    togetherNotes(c, ensureTogether(st), store.user),
+    extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '',
     `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}`,
     images?.length ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : '',
     mode === 'proactive' ? '而家冇新訊息，輪到你主動 send。' : mode === 'followup' ? '你之前已讀未覆，而家返嚟講。' : '而家覆用戶。',
@@ -129,6 +134,9 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
       if (b.photo_flirty && st.affinity < c.photoStyle.flirtyMinAffinity) continue; // 未到門檻：封鎖
       m.type = 'photo';
       m.photo = { scene: str(b.photo_scene), showsFace: !!b.photo_shows_face, flirty: !!b.photo_flirty };
+      if (b.photo_by_user) m.photo.byUser = true;
+      const ld = liveDate(st);
+      if (ld && (m.photo.showsFace || m.photo.byUser)) m.photo.outfit = ld.outfit.chosen || ld.outfit.options[0] || '';
       if (photoGen) m.photo.status = 'generating'; // app.js 會經 WaveSpeed 連接器生成
       typing = { kind: 'photo', ms: photoGen ? rand(30000, 75000) : rand(12000, 30000) };
     } else if (kind === 'sticker') {
@@ -157,6 +165,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   for (const mm of Array.isArray(out.new_memories) ? out.new_memories : []) {
     if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5), keywords: str(mm.keywords), follow_up_date: str(mm.follow_up_date) }, uid8);
   }
+  for (const mm of applyDateOutput(st, out, store.user)) addMemory(st, mm, uid8);
   markOutdated(st, (Array.isArray(out.outdated_memory_ids) ? out.outdated_memory_ids : []).map(str));
   markFollowed(st, (Array.isArray(out.followed_up_ids) ? out.followed_up_ids : []).map(str));
   for (const n of Array.isArray(out.thread_notes) ? out.thread_notes : []) {
