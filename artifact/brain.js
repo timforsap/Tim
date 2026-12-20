@@ -8,6 +8,7 @@ import { uid8 } from './store.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, liveDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
+import { bondNotes, applyBondOutput, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond } from './lib/bond.js';
 import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
 
 const WINDOW = 72;
@@ -56,6 +57,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   ],
   ${TOGETHER}
   ${PEOPLE_FORMAT}
+  ${BOND_FORMAT}
   "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
   "affinity_delta": -3 至 3,
   "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "follow_up_date": "YYYY-MM-DD 或者空"}],
@@ -84,6 +86,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   const memories = retrieve(st, msgs.slice(-12).map((m) => m.text || m.photoDesc || '').join(' '), MEMORY_BUDGET);
 
   const allowLeave = leaveOnReadAllowed(c, st, store.user, mode, msgs);
+  fadeConflict(ensureBond(st), store.user);
   const today = hkNow().date;
   const userQuery = msgs.filter((m) => m.role === 'user').slice(-3).map((m) => m.text || '').join(' ');
   const journals = relevantJournals(store.journalsFor(charId), userQuery, today);
@@ -94,6 +97,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive }),
     togetherNotes(c, ensureTogether(st), store.user),
     humanNotes(c, ensureHuman(st), mode),
+    bondNotes(c, ensureBond(st), store.user, mode),
     peopleNotes(ensurePeople(st), userQuery, today),
     journalNotes(journals, today),
     extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '',
@@ -179,6 +183,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   }
   for (const mm of applyDateOutput(st, out, store.user)) addMemory(st, mm, uid8);
   for (const mm of applyHumanOutput(st, out, store.user)) addMemory(st, mm, uid8);
+  for (const mm of applyBondOutput(c, st, out, store.user, { msgs: all.slice(-80) })) addMemory(st, mm, uid8);
   applyPeopleUpdates(st, out.people_updates, hkNow().date);
   applyEventUpdates(st, out.event_updates, hkNow().date);
   markOutdated(st, (Array.isArray(out.outdated_memory_ids) ? out.outdated_memory_ids : []).map(str));
@@ -364,11 +369,14 @@ ${st.people.map((p) => `- ${p.name}（${p.relation || '?'}）：${p.notes.map((n
 進行中：
 ${st.events.filter((e) => e.status !== 'done').map((e) => `- ${e.title}（${e.status}${e.when ? ' ' + e.when : ''}）：${e.note}`).join('\n') || '（冇）'}
 ${recentJ.length ? `\n呢個禮拜嘅日誌：\n${recentJ.map((j) => `- ${j.date}：${j.text}`).join('\n')}\n` : ''}
+${growthInstruction(c, ensureBond(st))}
 淨係回覆一個 JSON object：
-${CONSOLIDATE_FORMAT}`;
+${CONSOLIDATE_FORMAT}${growthInstruction(c, st) ? '\n（另加 "growth": ""）' : ''}`;
   const out = await sample.json(prompt, { cache: false, modelTier: 'default' });
   if (!out || typeof out !== 'object') return null;
   const res = applyConsolidation(st, out, uid8, today);
+  const g = applyGrowth(st, out.growth);
+  if (g) addMemory(st, { text: g.text, category: 'my_life', importance: 4 }, uid8);
   store.saveChar(charId);
   return res;
 }

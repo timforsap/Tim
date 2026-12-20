@@ -52,7 +52,7 @@ export function freshCharacter(c) {
 }
 
 export function freshUser() {
-  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true, photoCap: 0, photoStats: null, mishaps: true, fuzzyMemory: true };
+  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true, photoCap: 0, photoStats: null, mishaps: true, fuzzyMemory: true, conflicts: 'mild' };
 }
 
 // additive：補返新欄位，唔改舊數據

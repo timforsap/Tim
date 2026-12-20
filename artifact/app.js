@@ -6,6 +6,7 @@ import { Store } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
+import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_IDEAS, PROJECT_KINDS, CONFLICT_MODES, startProject, checkTheory, settleUserPromise } from './lib/bond.js';
 import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
@@ -217,7 +218,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function proactiveDue(c, st) {
     const p = presence(c, st);
-    if (p.status === 'asleep' || st.pending) return false;
+    if (p.status === 'asleep' || st.pending || st.conflict) return false;
     const msgs = store.msgs[c.id];
     const last = msgs[msgs.length - 1];
     const now = Date.now();
@@ -243,7 +244,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
     const lastPro = [...msgs].reverse().find((m) => m.proactive);
     if (lastPro && (!lastUser || lastUser.ts < lastPro.ts) && now - lastPro.ts < 6 * 3600000) return null;
-    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || dueHumanSpecial(c, ensureHuman(st), store.user, msgs.slice(-300), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
+    const bond = dueBondSpecial(c, ensureBond(st), store.user, last?.deliverAt || 0, now);
+    if (st.conflict) return bond; // 拗緊交：唔會扮冇事 send 節日、回顧之類
+    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || bond || dueHumanSpecial(c, ensureHuman(st), store.user, msgs.slice(-300), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
   }
 
   // 約會：唔受「20 分鐘冇人講嘢」限制（約會期間佢會主動 send 現場相）
@@ -311,10 +314,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         const lm = store.pushMessage(id, { role: 'char', type: 'letter', text: st.capsule.text, letterAt: st.capsule.writtenAt, typingFrom: t, typingKind: 'typing', deliverAt: t + 5000, ts: t + 5000, proactive: true, reactions: [] });
         store.saveMessages(id, [lm]);
       }
-      const seed = special ? special.seed + occasionExtra(st, special) : undefined;
+      const seed = special ? special.seed + occasionExtra(st, special) + bondExtra(st, special) : pend?.seed;
       await generateReply(store, id, mode, images, { seed, photoGen, photoCapped });
       startPhotos(id);
       if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
+      else if (special?.kind === 'bond') { markBondDone(st, special); store.saveChar(id); }
       else if (special?.sub) { markHumanDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'throwback') { st.occasions[special.key] = Date.now(); store.saveChar(id); }
       else if (special) { markSpecialDone(st, special); store.saveChar(id); }
@@ -448,6 +452,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const mine = herPhotos.filter((m) => m.photo?.byUser);
       body = mine.length ? byMonth(mine) : '<div class="empty">約會嗰陣「你幫佢影」嘅相會喺度。約佢出街先啦。</div>';
     } else if (tab === 'us') {
+      body += bondHTML(c, ensureBond(st));
       const up = upcomingDate(st);
       const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
       body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
@@ -474,6 +479,68 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }
     openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
+    if (tab === 'us') bindBond(c, st);
+  }
+
+  // ── 關係（回憶 tab 頂） ──
+  function bondHTML(c, st) {
+    const b = st.bond;
+    const s = STAGES[st.stage] || STAGES.new;
+    const days = Math.max(0, Math.floor((Date.now() - (st.metAt || Date.now())) / 86400000));
+    const bar = (l, v) => `<div class="bondrow"><span>${l}</span><div class="bar"><i style="width:${v}%"></i></div></div>`;
+    let h = `<h3>我哋嘅關係</h3><div class="card"><div class="t">${esc(s.label)} <span class="s">識咗 ${days} 日${st.nickname ? ` · 佢叫你「${esc(st.nickname)}」` : ''}</span></div>`;
+    if (!st.settings.realism) h += bar('信任', b.trust) + bar('親密', st.affinity) + bar('了解', b.know) + bar('依賴', b.rely);
+    if (st.conflict) h += `<div class="s warn">😤 拗緊交：${esc(st.conflict.topic)}</div>`;
+    h += '</div>';
+    const ms = st.milestones.slice().reverse();
+    h += `<h3>我哋嘅第一次</h3>${ms.length ? `<div class="timeline">${ms.map((m) => `<div class="card"><div class="t">${esc(m.text)}</div><div class="s">${esc(mdLabel(m.date))}</div></div>`).join('')}</div>` : '<div class="empty">第一次 send 相、第一次傾到凌晨、第一次約會……佢都會記住。</div>'}`;
+    const th = st.theories.filter((t) => t.status !== 'wrong').slice().reverse();
+    h += `<h3>佢眼中嘅你</h3>${th.length ? th.map((t) => `<div class="card theory" data-th="${t.id}"><div>${t.status === 'confirmed' ? '✓ ' : '🤔 '}${esc(t.text)}</div>${t.status === 'guess' ? '<div class="acts"><button type="button" data-res="confirmed">👍 啱</button><button type="button" data-res="wrong">👎 唔係</button></div>' : ''}</div>`).join('') : '<div class="empty">佢會慢慢對你有自己嘅睇法，會喺度出現。</div>'}`;
+    const prs = st.userPromises.filter((p) => p.status === 'open');
+    const donePr = st.userPromises.filter((p) => p.status !== 'open').slice(-5).reverse();
+    if (prs.length || donePr.length) {
+      h += `<h3>你應承過佢</h3>${prs.map((p) => `<div class="card promise" data-pr="${p.id}"><div>${esc(p.text)}${p.due ? ` <span class="s">${esc(p.due)}</span>` : ''}</div><div class="acts"><button type="button" data-res="kept">✓ 做咗</button><button type="button" data-res="dropped">✕ 唔做喇</button></div></div>`).join('')}`;
+      h += donePr.map((p) => `<div class="card dim"><div class="s">${p.status === 'kept' ? '✓' : p.status === 'broken' ? '✗' : '—'} ${esc(p.text)}</div></div>`).join('');
+    }
+    const projs = st.projects.filter((p) => p.status === 'active');
+    const doneP = st.projects.filter((p) => p.status === 'done').slice(-5).reverse();
+    h += `<h3>一齊做</h3>${projs.map((p) => `<div class="card"><div class="t">${esc(p.title)} <span class="s">${p.progress}${p.total ? `/${p.total}` : ''} ${esc(p.unit)}</span></div>${p.total ? `<div class="bar"><i style="width:${Math.round((p.progress / p.total) * 100)}%"></i></div>` : ''}${p.log.length ? `<div class="s">${esc(p.log[p.log.length - 1].text)}</div>` : ''}</div>`).join('')}`;
+    h += doneP.map((p) => `<div class="card dim"><div class="s">🏁 ${esc(p.title)}</div></div>`).join('');
+    if (projs.length < 3) {
+      h += `<div class="ideas">${(PROJECT_IDEAS[c.id] || []).filter((i) => !projs.some((p) => p.title === i.title)).map((i, n) => `<button type="button" data-idea="${n}">＋ ${esc(i.title)}</button>`).join('')}</div>
+        <div class="field row"><input type="text" id="projTitle" maxlength="60" placeholder="或者自己諗：例如「一齊睇晒《xxx》」" aria-label="自訂計劃"><button class="btn" type="button" id="projGo">開始</button></div>`;
+    }
+    if (st.growth.length) h += `<h3>佢因為你而變咗</h3>${st.growth.slice().reverse().map((g) => `<div class="card"><div>${esc(g.text)}</div><div class="s">${esc(mdLabel(g.date))}</div></div>`).join('')}`;
+    return h;
+  }
+
+  function bindBond(c, st) {
+    const body = $('#sheetBody');
+    const id = c.id;
+    body.querySelectorAll('.theory [data-res]').forEach((b) => (b.onclick = () => {
+      checkTheory(st, b.closest('.theory').dataset.th, b.dataset.res, { byUser: true });
+      store.saveChar(id);
+      openAlbum('us');
+    }));
+    body.querySelectorAll('.promise [data-res]').forEach((b) => (b.onclick = () => {
+      settleUserPromise(st, b.closest('.promise').dataset.pr, b.dataset.res, { byUser: true });
+      store.saveChar(id);
+      openAlbum('us');
+    }));
+    const begin = (idea) => {
+      const p = startProject(st, { ...idea, by: 'user' });
+      if (!p) return;
+      if (!st.pending) st.pending = { mode: 'proactive', dueAt: Date.now(), seed: `用戶啱啱喺 app 揀咗同你一齊「${p.title}」${p.total ? `（目標 ${p.total} ${p.unit}）` : ''}。用你性格回應（開心、寸、認真都得），傾吓點開始、幾時做；可以定個你哋嘅時間。已經開始咗，今次 bond.project 唔使填 start。` };
+      store.saveChar(id);
+      openAlbum('us');
+      process(id, {});
+    };
+    body.querySelectorAll('[data-idea]').forEach((b) => (b.onclick = () => {
+      const list = (PROJECT_IDEAS[id] || []).filter((i) => !st.projects.some((p) => p.status === 'active' && p.title === i.title));
+      begin(list[+b.dataset.idea]);
+    }));
+    const go = body.querySelector('#projGo');
+    if (go) go.onclick = () => { const t = body.querySelector('#projTitle').value.trim(); if (t) begin({ kind: 'custom', title: t, total: 0 }); };
   }
 
   const SUM = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
@@ -590,6 +657,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <div class="field"><label for="setCap">每日最多幾多張相（0 = 唔限）</label><input type="number" id="setCap" min="0" max="200" value="${Number(u.photoCap) || 0}"></div>
       <h3>似真人</h3>
       <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。六個角色共用。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
+      <div class="field"><label for="setConflict">嗌交<small style="display:block;opacity:.7">佢有自己諗法，間中會唔順住你；和好之後你哋信任會深咗。</small></label><select id="setConflict">${Object.entries(CONFLICT_MODES).map(([k, l]) => `<option value="${k}" ${(u.conflicts || 'mild') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>
       <div id="refBox"></div>
       <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
@@ -606,6 +674,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const body = $('#sheetBody');
     body.querySelector('#setSpicy').onchange = (e) => { s.spicy = e.target.checked; store.saveChar(id); renderChips(); };
     body.querySelector('#setMishaps').onchange = (e) => { u.mishaps = e.target.checked; store.saveUser(); };
+    body.querySelector('#setConflict').onchange = (e) => { u.conflicts = e.target.value; store.saveUser(); };
     body.querySelector('#setFuzzy').onchange = (e) => { u.fuzzyMemory = e.target.checked; store.saveUser(); };
     body.querySelector('#setCap').onchange = (e) => { u.photoCap = Math.max(0, Math.min(200, Math.round(+e.target.value || 0))); e.target.value = u.photoCap; store.saveUser(); };
     const ps = store.photoStats();
