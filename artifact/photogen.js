@@ -161,8 +161,7 @@ async function finish(store, c, m, blob, model) {
 // ── 定妝照 ──
 // 候選存做 asset，清單只留喺今次開咗嘅頁面；揀咗先記低 asset id
 export async function generateRefCandidates(store, c, n = 4) {
-  const prompt = promptWithAvoid(refPrompt(c));
-  const results = await Promise.allSettled(Array.from({ length: n }, () => runChain(prompt, null)));
+  const results = await Promise.allSettled(Array.from({ length: n }, (_, i) => runChain(promptWithAvoid(refPrompt(c, i)), null)));
   const items = [];
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
