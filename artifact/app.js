@@ -632,16 +632,16 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     box.innerHTML = `<h3>${esc(c.name)} 嘅定妝照</h3>
       <p class="note">揀一張做佢嘅樣，之後佢 send 出樣嘅相都會跟住呢張臉（衫同背景會跟返場景）。唔出樣嘅相唔會用。冇定妝照就淨係跟文字描述畫，每張相個樣可能唔同。</p>
       ${ref ? `<div class="refnow"><img src="${esc(ref.url)}" alt="${esc(c.name)} 而家嘅定妝照"><span class="s">而家用緊呢張 <button class="btn ghost" type="button" id="refClear">唔用</button></span></div>` : ''}
-      ${cands.length ? `<p class="note">撳一張揀佢：</p><div class="refgrid">${cands.map((x, i) => `<img src="${esc(x.url)}" data-pick="${i}" alt="候選 ${i + 1}">`).join('')}</div>` : ''}
-      <button class="btn ghost" type="button" id="refGen" ${busy ? 'disabled' : ''}>${busy ? '生成緊（大約 1 分鐘）…' : `生 4 張候選（大約 US$0.20）`}</button>
+      ${cands.length ? `<p class="note">撳一張揀佢做定妝照：</p><div class="refgrid">${cands.map((x, i) => `<img src="${esc(x.url)}" data-pick="${i}" alt="候選 ${i + 1}">`).join('')}</div>` : ''}
+      <button class="btn ghost" type="button" id="refGen" ${busy ? 'disabled' : ''}>${busy ? '生成緊（大約半分鐘至 1 分鐘）…' : cands.length ? '唔啱？再生一張（大約 US$0.05）' : '生一張（大約 US$0.05）'}</button>
       <p class="note" id="refMsg"></p>`;
     box.querySelector('#refGen').onclick = async () => {
       S.refBusy.add(id);
       renderRefBox(id, box);
       let msg = '';
       try {
-        const items = await generateRefCandidates(store, c, 4);
-        msg = items.length < 4 ? `生到 ${items.length} 張。` : '';
+        await generateRefCandidates(store, c, 1);
+        msg = '撳張相揀佢；唔啱心水就再生一張（每次角度唔同）。';
       } catch (e) {
         msg = '生成唔到：' + errText(e);
       }

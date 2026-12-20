@@ -271,7 +271,7 @@ app.post('/api/chat/:id/refs/generate', async (req, res) => {
   const c = charOr404(req, res);
   if (!c) return;
   try {
-    const files = await generateRefCandidates(c, Math.max(1, Math.min(4, Number(req.body?.n) || 4)));
+    const files = await generateRefCandidates(c, Math.max(1, Math.min(4, Number(req.body?.n) || 1)));
     res.json({ files });
   } catch (e) {
     res.status(400).json({ error: e.message });

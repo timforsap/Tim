@@ -159,9 +159,12 @@ async function finish(store, c, m, blob, model) {
 }
 
 // ── 定妝照 ──
-// 候選存做 asset，清單只留喺今次開咗嘅頁面；揀咗先記低 asset id
-export async function generateRefCandidates(store, c, n = 4) {
-  const results = await Promise.allSettled(Array.from({ length: n }, (_, i) => runChain(promptWithAvoid(refPrompt(c, i)), null)));
+// 候選存做 asset，清單只留喺今次開咗嘅頁面（每撳一次加一張，角度輪住轉）；揀咗先記低 asset id
+const refTurn = {};
+export async function generateRefCandidates(store, c, n = 1) {
+  const start = (refTurn[c.id] ??= Math.floor(Math.random() * 4));
+  refTurn[c.id] += n;
+  const results = await Promise.allSettled(Array.from({ length: n }, (_, i) => runChain(promptWithAvoid(refPrompt(c, start + i)), null)));
   const items = [];
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
@@ -174,7 +177,7 @@ export async function generateRefCandidates(store, c, n = 4) {
     const e = results.find((r) => r.status === 'rejected')?.reason;
     throw e || new Error('生唔到候選');
   }
-  store.refCands[c.id] = items;
+  store.refCands[c.id] = (store.refCands[c.id] || []).concat(items).slice(-6);
   return items;
 }
 

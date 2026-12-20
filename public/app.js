@@ -392,12 +392,12 @@ async function loadRefs(c, box) {
   const r = await api(`/api/chat/${c.id}/refs`);
   box.innerHTML = `${r.current ? `<div class="refnow"><img src="${r.current}" alt="而家嘅定妝照"><span>而家用緊呢張</span></div>` : '<p>未揀。未揀之前每張相個樣都會唔同。</p>'}
     ${r.candidates.length ? `<p>撳一張揀做定妝照：</p><div class="refgrid">${r.candidates.map((x) => `<img src="${x.url}" data-file="${esc(x.file)}" alt="候選">`).join('')}</div>` : ''}
-    <button class="btn ghost" id="refGen" type="button">生 4 張候選（WaveSpeed 會收費）</button>`;
+    <button class="btn ghost" id="refGen" type="button">生一張候選（WaveSpeed 會收費，每次角度唔同）</button>`;
   box.querySelector('#refGen').onclick = async (e) => {
     e.target.disabled = true;
     e.target.textContent = '生緊…（大約半分鐘）';
     try {
-      await api(`/api/chat/${c.id}/refs/generate`, { method: 'POST', body: { n: 4 } });
+      await api(`/api/chat/${c.id}/refs/generate`, { method: 'POST', body: { n: 1 } });
     } catch (err) {
       alert('生唔到：' + err.message);
     }
