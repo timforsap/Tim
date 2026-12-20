@@ -103,7 +103,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const notes = [];
     if (S.error) notes.push(S.error);
     if (!store.persistent) notes.push('而家冇連到 claude.ai 嘅儲存，對話只會留喺呢個分頁（閂咗就冇）。');
+    const staleIds = CHARACTERS.filter((c) => store.personaStale[c.id]).map((c) => c.id);
+    for (const sid of staleIds) notes.push(`${CHAR_BY_ID[sid].name} 係新角色：要先處理舊嘅對話。`);
     const remind = backupDue();
+    S.bkShown = !!remind;
     b.hidden = !notes.length && !remind;
     b.innerHTML = notes.map(esc).join('<br>') + (S.retry ? ' <button class="btn" id="retryBtn" type="button">再試</button>' : '')
       + (remind ? `${notes.length ? '<br>' : ''}💾 ${esc(remind)} <button class="btn" id="bkNow" type="button">下載備份</button> <button class="btn ghost" id="bkLater" type="button">遲啲提我</button><span id="bkMsg"></span>` : '');
@@ -111,6 +114,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (bn) bn.onclick = async () => { const r = await doBackup(); if (r.ok) renderBanner(); else $('#bkMsg').textContent = ' ' + r.msg; };
     const bl = $('#bkLater');
     if (bl) bl.onclick = () => { store.user.backupSnooze = Date.now() + 7 * 86400000; store.saveUser(); renderBanner(); };
+    if (staleIds.length) b.innerHTML += ` <button class="btn" id="personaBtn" type="button">處理</button>`;
+    const pb = $('#personaBtn');
+    if (pb) pb.onclick = () => openPersonaSheet(staleIds[0]);
     const rb = $('#retryBtn');
     if (rb) rb.onclick = () => { const id = S.retry; S.retry = null; S.error = null; renderBanner(); process(id, {}); };
   }
@@ -305,7 +311,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   async function process(id, { open = false } = {}) {
-    if (S.busy.has(id)) return;
+    if (S.busy.has(id) || store.personaStale[id]) return;
     const c = CHAR_BY_ID[id];
     const st = store.chars[id];
     const p = presence(c, st);
@@ -377,6 +383,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   const upkeepAt = {};
   const upkeepRun = {};
   function upkeep(id) {
+    if (store.personaStale[id]) return Promise.resolve();
     if (upkeepRun[id]) return upkeepRun[id];
     const throttled = Date.now() - (upkeepAt[id] || 0) < 10 * 60000;
     upkeepRun[id] = (async () => {
@@ -397,6 +404,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   // ── 送出 ──
   async function send(text, file) {
     const id = S.active;
+    if (store.personaStale[id]) return openPersonaSheet(id);
     const c = CHAR_BY_ID[id];
     const st = store.chars[id];
     const now = Date.now();
@@ -451,6 +459,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     renderHead();
     renderMessages(true);
     markSeen();
+    if (store.personaStale[id]) { openPersonaSheet(id); return; }
     process(id, { open: true });
     setTimeout(() => upkeep(id), 4000);
   }
@@ -516,6 +525,40 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
     if (tab === 'us') bindBond(c, st);
+  }
+
+  // ── 角色換咗人：先備份，再清走舊數據 ──
+  function openPersonaSheet(id) {
+    const c = CHAR_BY_ID[id];
+    const n = store.archiveFor(id).length;
+    const html = `<div class="card"><div class="t">而家呢個位係 ${esc(c.name)}（${esc(c.fullName)}，${c.age}）：${esc(c.tagline)}</div><div class="s">你之前喺呢個位同另一個角色傾過 ${n} 個訊息，嗰啲對話、記憶、關係、日誌同定妝照同 ${esc(c.name)} 唔夾，要清走先可以同佢重新識過。其他五個角色完全唔會郁。</div></div>
+      <h3>1. 先備份（建議）</h3>
+      <p class="note">下載一份全部角色嘅備份（包括舊對話），永遠喺你手度。</p>
+      <button class="btn" id="pzBackup" type="button">⬇︎ 下載備份</button> <span class="note" id="pzMsg"></span>
+      <h3>2. 清走舊數據，同 ${esc(c.name)} 重新識過</h3>
+      <p class="note">清咗就冇得返轉頭（除非你用備份檔匯入）。之後記得喺設定幫 ${esc(c.name)} 生新嘅定妝照。</p>
+      <button class="btn danger" id="pzReset" type="button">清走，同 ${esc(c.name)} 重新識過</button>`;
+    openSheet(`${c.name} · 新角色`, html);
+    const body = $('#sheetBody');
+    let backedUp = false;
+    body.querySelector('#pzBackup').onclick = async () => { const r = await doBackup(); backedUp = r.ok; body.querySelector('#pzMsg').textContent = r.msg; };
+    body.querySelector('#pzReset').onclick = async (e) => {
+      const b = e.target;
+      if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = backedUp ? '確定清走？再撳一次' : '你未備份！確定清走？再撳一次'; return; }
+      b.disabled = true;
+      b.textContent = '清緊…';
+      try {
+        await store.resetChar(id);
+        closeSheet();
+        renderBanner();
+        renderSwitcher();
+        switchTo(id);
+      } catch (err) {
+        console.error(err);
+        b.disabled = false;
+        b.textContent = '清唔到，再試';
+      }
+    };
   }
 
   // ── 除錯 ──
@@ -968,7 +1011,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     setInterval(tick, 400);
     setInterval(renderSwitcher, 5000);
     // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
-    setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); $('#userStatus').value = store.user.status; } }, 60000);
+    setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); $('#userStatus').value = store.user.status; } if (!!backupDue() !== !!S.bkShown) renderBanner(); }, 60000);
     setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || dateDue(c, store.chars[c.id]) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
   }
   main();

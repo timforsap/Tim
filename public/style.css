@@ -207,3 +207,5 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 .sheet-body details { margin: 10px 0; }
 .sheet-body summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 #banner .btn { padding: 4px 10px; font-size: 12.5px; margin-left: 4px; }
+.btn.danger { background: #c0504d; color: #fff; }
+.btn:disabled { opacity: .6; }

@@ -47,6 +47,7 @@ export function freshCharacter(c) {
     events: [], // 你生活入面進行中嘅事
     lastConsolidated: 0, // 上次每週整理記憶
     msgCount: 0,
+    persona: c.persona || '', // 角色版本：同 characters.js 唔同 = 呢個角色換咗人
     settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false, spicy: false },
   };
 }
@@ -62,6 +63,7 @@ function migrateChar(c, cur) {
   out.settings = { ...base.settings, ...cur.settings, traits: { ...base.settings.traits, ...(cur.settings?.traits || {}) } };
   out.summary = { ...base.summary, ...cur.summary };
   out.life = { ...base.life, ...cur.life };
+  out.persona = cur.persona || ''; // 唔好用新角色版本蓋過：要靠佢偵測換咗人
   return out;
 }
 
@@ -83,6 +85,7 @@ export class Store {
     this.debug = {}; // charId -> 最近回覆嘅除錯紀錄（除錯模式先存：debug.<id>）
     this.lastBudget = {}; // charId -> 上次回覆嘅提示大小（唔存）
     this.lastPrompt = {}; // charId -> 上次完整提示（只喺呢個分頁）
+    this.personaStale = {}; // charId -> true：角色換咗人，舊數據等用戶備份同確認先清
     this.journals = {}; // charId -> { 'YYYY-MM-DD': 日誌 }（每月一份 doc：journal.<id>.<YYYY-MM>）
   }
 
@@ -145,6 +148,38 @@ export class Store {
       for (let i = 0; i < first; i++) if (docs[`msgs.${c.id}.${i}`]?.items) older.push(...clone(docs[`msgs.${c.id}.${i}`].items));
       this.archive[c.id] = older;
     }
+    await this.checkPersona();
+  }
+
+  // 角色換咗人：未傾過就靜靜重新開始；傾過就等用戶備份同確認
+  async checkPersona() {
+    for (const c of CHARACTERS) {
+      const st = this.chars[c.id];
+      if (!c.persona || !st || st.persona === c.persona) { delete this.personaStale[c.id]; continue; }
+      const talked = this.archiveFor(c.id).some((m) => m.role === 'user');
+      if (talked) this.personaStale[c.id] = true;
+      else await this.resetChar(c.id);
+    }
+  }
+
+  // 清走一個角色嘅全部數據（對話、狀態、日誌、定妝照、除錯），重新開始
+  async resetChar(charId) {
+    const c = CHARACTERS.find((x) => x.id === charId);
+    const mine = (k) => k === 'char.' + charId || k === 'ref.' + charId || k === 'debug.' + charId || k.startsWith(`msgs.${charId}.`) || k.startsWith(`journal.${charId}.`);
+    for (const k of [...this.queues.keys()]) if (mine(k)) this.queues.delete(k);
+    if (this.db) {
+      const snap = await this.col().get();
+      for (const d of snap.docs) if (mine(d.id)) await this.col().doc(d.id).delete();
+    }
+    delete this.refs[charId];
+    delete this.refCands[charId];
+    delete this.journals[charId];
+    delete this.debug[charId];
+    delete this.lastBudget[charId];
+    delete this.lastPrompt[charId];
+    delete this.personaStale[charId];
+    this.archive[charId] = [];
+    this.startFresh(c, !!this.db);
   }
 
   startFresh(c, save = false) {
@@ -341,6 +376,7 @@ export class Store {
       for (let i = 0; i < chunks; i++) this.write(`msgs.${c.id}.${i}`, () => ({ items: msgs.slice(i * CHUNK, (i + 1) * CHUNK) }));
       for (const e of Object.values(x.journals || {})) if (e?.date && e.text) this.saveJournal(c.id, e);
     }
+    await this.checkPersona();
     return Object.keys(data.characters).length;
   }
 
