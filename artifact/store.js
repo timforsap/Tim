@@ -52,7 +52,7 @@ export function freshCharacter(c) {
 }
 
 export function freshUser() {
-  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true, photoCap: 0, photoStats: null, mishaps: true, fuzzyMemory: true, conflicts: 'mild' };
+  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true, photoCap: 0, photoStats: null, mishaps: true, fuzzyMemory: true, conflicts: 'mild', debug: false, lastBackupAt: 0, backupSnooze: 0 };
 }
 
 // additive：補返新欄位，唔改舊數據
@@ -80,6 +80,9 @@ export class Store {
     this.queues = new Map();
     this.refs = {}; // charId -> 定妝照 { assetId, url, at }（獨立 doc：ref.<id>；相本身喺 assets）
     this.refCands = {}; // charId -> 今次生成嘅候選（唔存）
+    this.debug = {}; // charId -> 最近回覆嘅除錯紀錄（除錯模式先存：debug.<id>）
+    this.lastBudget = {}; // charId -> 上次回覆嘅提示大小（唔存）
+    this.lastPrompt = {}; // charId -> 上次完整提示（只喺呢個分頁）
     this.journals = {}; // charId -> { 'YYYY-MM-DD': 日誌 }（每月一份 doc：journal.<id>.<YYYY-MM>）
   }
 
@@ -115,6 +118,7 @@ export class Store {
     const docs = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
     if (docs.profile) this.user = { ...freshUser(), ...clone(docs.profile) };
     for (const [k, v] of Object.entries(docs)) if (k.startsWith('ref.') && v?.assetId) this.refs[k.slice(4)] = clone(v);
+    for (const [k, v] of Object.entries(docs)) if (k.startsWith('debug.') && Array.isArray(v?.items)) this.debug[k.slice(6)] = clone(v.items);
     for (const [k, v] of Object.entries(docs)) {
       const m = /^journal\.([^.]+)\.\d{4}-\d{2}$/.exec(k);
       if (m && v?.items) Object.assign((this.journals[m[1]] ||= {}), clone(v.items));
@@ -207,6 +211,30 @@ export class Store {
     j[entry.date] = entry;
     const month = entry.date.slice(0, 7);
     return this.write(`journal.${charId}.${month}`, () => ({ items: Object.fromEntries(Object.entries(j).filter(([d]) => d.startsWith(month))) }));
+  }
+
+  debugFor(charId) {
+    return (this.debug[charId] ||= []);
+  }
+
+  saveDebug(charId, entry) {
+    const list = this.debugFor(charId);
+    list.push(entry);
+    if (list.length > 15) list.splice(0, list.length - 15);
+    return this.write('debug.' + charId, () => {
+      // doc 上限 256 KiB：太大就由最舊開始掉
+      let items = clone(this.debugFor(charId));
+      while (items.length > 1 && JSON.stringify(items).length > 180000) items.shift();
+      return { items };
+    });
+  }
+
+  async clearDebug() {
+    for (const id of Object.keys(this.debug)) {
+      this.debug[id] = [];
+      this.queues.delete('debug.' + id);
+      if (this.db) await this.col().doc('debug.' + id).delete().catch(() => {});
+    }
   }
 
   setRef(charId, ref) {

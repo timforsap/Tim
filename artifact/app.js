@@ -1,11 +1,12 @@
 // 朋友 App（claude.ai 版）：喺 claude.ai 入面行，用你自己嘅 Claude 帳戶，數據存喺你私人嘅 artifact db。
-import { CHARACTERS, CHAR_BY_ID, stageFor } from './lib/characters.js';
+import { CHARACTERS, CHAR_BY_ID } from './lib/characters.js';
 import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
+import { budgetLabel } from './lib/budget.js';
 import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_IDEAS, PROJECT_KINDS, CONFLICT_MODES, startProject, checkTheory, settleUserPromise } from './lib/bond.js';
 import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
@@ -75,7 +76,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     sub.textContent = t === 'photo' ? '揀緊相…' : t ? '輸入中…' : v.pres.status === 'online' ? '在線' : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
     const m = $('#meters');
     m.hidden = v.st.settings.realism;
-    if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc(stageFor(v.st.affinity).label)} · ${esc(v.st.mood.label)}</div>`;
+    if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc((STAGES[ensureBond(v.st).stage] || STAGES.new).label)} · ${esc(v.st.mood.label)}</div>`;
     if (S.chipsFor !== c.id) { S.chipsOpen = !v.st.settings.realism; S.chipsFor = c.id; renderChips(); }
     $('#input').placeholder = v.pres.status === 'asleep' ? '佢瞓咗，醒咗先會睇…' : '打字…';
   }
@@ -102,10 +103,44 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const notes = [];
     if (S.error) notes.push(S.error);
     if (!store.persistent) notes.push('而家冇連到 claude.ai 嘅儲存，對話只會留喺呢個分頁（閂咗就冇）。');
-    b.hidden = !notes.length;
-    b.innerHTML = notes.map(esc).join('<br>') + (S.retry ? ' <button class="btn" id="retryBtn" type="button">再試</button>' : '');
+    const remind = backupDue();
+    b.hidden = !notes.length && !remind;
+    b.innerHTML = notes.map(esc).join('<br>') + (S.retry ? ' <button class="btn" id="retryBtn" type="button">再試</button>' : '')
+      + (remind ? `${notes.length ? '<br>' : ''}💾 ${esc(remind)} <button class="btn" id="bkNow" type="button">下載備份</button> <button class="btn ghost" id="bkLater" type="button">遲啲提我</button><span id="bkMsg"></span>` : '');
+    const bn = $('#bkNow');
+    if (bn) bn.onclick = async () => { const r = await doBackup(); if (r.ok) renderBanner(); else $('#bkMsg').textContent = ' ' + r.msg; };
+    const bl = $('#bkLater');
+    if (bl) bl.onclick = () => { store.user.backupSnooze = Date.now() + 7 * 86400000; store.saveUser(); renderBanner(); };
     const rb = $('#retryBtn');
     if (rb) rb.onclick = () => { const id = S.retry; S.retry = null; S.error = null; renderBanner(); process(id, {}); };
+  }
+
+  // ── 備份 ──
+  function backupDue() {
+    if (!store.persistent) return '';
+    const u = store.user;
+    const now = Date.now();
+    if (now < (u.backupSnooze || 0)) return '';
+    const userMsgs = CHARACTERS.reduce((n, c) => n + store.msgs[c.id].filter((m) => m.role === 'user').length, 0);
+    if (userMsgs < 20) return '';
+    const since = u.lastBackupAt || Math.min(...CHARACTERS.map((c) => store.chars[c.id].metAt || now));
+    const days = Math.floor((now - since) / 86400000);
+    if (days < 30) return '';
+    return u.lastBackupAt ? `${days} 日冇備份喇。` : '你未備份過。對話、記憶同關係都只係存喺 claude.ai，建議下載一份備份。';
+  }
+
+  async function doBackup() {
+    const dl = await claude.use('downloads');
+    if (!dl) return { ok: false, msg: '呢個畫面唔支援下載（試吓用電腦瀏覽器開）。' };
+    try {
+      await dl.save({ filename: `pengyou-backup-${hkNow().date}.json`, data: JSON.stringify(store.exportAll()) });
+      store.user.lastBackupAt = Date.now();
+      store.user.backupSnooze = 0;
+      store.saveUser();
+      return { ok: true, msg: '已下載 ✓' };
+    } catch (err) {
+      return { ok: false, msg: err?.code === 'declined' ? '取消咗。' : err?.code === 'host_unavailable' ? '呢個 app 唔可以存檔，請用瀏覽器或者電腦開。' : '下載唔到：' + (err?.message || err?.code || '') };
+    }
   }
 
   function msgHTML(m, prev, byId) {
@@ -263,6 +298,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (code === 'not_granted' || code === 'sampling_disabled') S.error = '要允許呢個 app 使用 Claude，角色先覆到你。';
     else if (code === 'rate_limited') S.error = '你嘅 Claude 用量暫時到咗上限，遲啲再試。';
     else if (code === 'refused') S.error = '佢已讀咗，但今次冇覆（Claude 拒絕咗呢個回覆）。';
+    else if (code === 'prompt_too_long') S.error = '資料太多，提示超出咗 Claude 嘅上限（已經剪到最細）。可以喺記憶頁刪走啲唔要嘅記憶再試。';
     else S.error = '頭先連 Claude 出咗問題。';
     if (['upstream_error', 'invalid_json', 'empty_completion', undefined].includes(code) || code === 'rate_limited') S.retry = id;
     renderBanner();
@@ -482,6 +518,48 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (tab === 'us') bindBond(c, st);
   }
 
+  // ── 除錯 ──
+  function openDebugList() {
+    const c = CHAR_BY_ID[S.active];
+    const list = store.debugFor(c.id).slice().reverse();
+    const MODE = { reply: '回覆', proactive: '主動', followup: '已讀後返嚟', wake: '醒咗覆' };
+    let html = list.length ? list.map((d) => `<button type="button" class="card dbgrow" data-dbg="${d.id}"><div class="t">${esc(fmtDay(d.at))} ${esc(fmtTime(d.at))} · ${esc(MODE[d.mode] || d.mode)}</div><div class="s">${esc(budgetLabel(d.budget))}${d.out?.left_on_read ? ' · 已讀不回' : ''}</div></button>`).join('') : `<div class="empty">${store.user.debug ? '未有紀錄：同佢傾多句就有。' : '要喺設定開「除錯模式」先會記錄。'}</div>`;
+    if (list.length) html += '<button class="btn ghost" id="dbgClear" type="button">清除全部除錯紀錄</button>';
+    openSheet(`${store.chars[c.id].settings.displayName} · 除錯紀錄`, html);
+    const body = $('#sheetBody');
+    body.querySelectorAll('[data-dbg]').forEach((b) => (b.onclick = () => openDebug(b.dataset.dbg)));
+    const cl = body.querySelector('#dbgClear');
+    if (cl) cl.onclick = async () => { await store.clearDebug(); openDebugList(); };
+  }
+
+  function openDebug(dbgId) {
+    const c = CHAR_BY_ID[S.active];
+    const d = store.debugFor(c.id).find((x) => x.id === dbgId);
+    if (!d) return;
+    const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
+    const b = d.budget;
+    const o = d.out || {};
+    const delta = (k, l) => (d.before?.[k] !== d.after?.[k] ? `<div>${l}：${esc(String(d.before?.[k] ?? '—'))} → <b>${esc(String(d.after?.[k] ?? '—'))}</b></div>` : '');
+    const list = (title, items) => (items?.length ? `<h3>${title}</h3>${items.map((x) => `<div class="card">${esc(x)}</div>`).join('')}` : '');
+    const kv = (title, obj) => (obj && Object.keys(obj).length ? `<h3>${title}</h3><pre class="dbgpre">${esc(JSON.stringify(obj, null, 1))}</pre>` : '');
+    let html = `<div class="card"><div class="t">${esc(fmtDay(d.at))} ${esc(fmtTime(d.at))} · ${esc(d.mode)}</div><div class="s">${esc(budgetLabel(b))}</div></div>`;
+    html += `<h3>提示入面每段</h3><div class="card dbgsec">${b.sections.map((x) => `<div><span>${esc(x.label)}</span><span>${kb(x.bytes)}${x.cut ? `（剪咗 ${x.cut} 字）` : ''}</span></div>`).join('')}</div>`;
+    if (d.seed) html += `<h3>今次嘅話題種子</h3><div class="card">${esc(d.seed)}</div>`;
+    const changes = ['affinity:親密', 'trust:信任', 'know:了解', 'rely:依賴', 'stage:階段', 'mood:心情', 'conflict:拗緊交'].map((x) => delta(...x.split(':'))).join('');
+    html += `<h3>關係同心情變化</h3><div class="card">${changes || '冇變'}</div>`;
+    html += `<h3>佢睇咗嘅記憶（${d.memories.length}）</h3><div class="card dbgmem">${d.memories.map((m) => `<div>${m.pinned ? '📌 ' : ''}#${esc(m.id)} ${esc(m.text)}</div>`).join('') || '冇'}</div>`;
+    html += `<div class="card"><div class="s">日誌：${d.journals.length ? esc(d.journals.join('、')) : '冇'} · 翻查舊對話：${d.archive} 段</div></div>`;
+    html += list('佢記低嘅新記憶', o.new_memories) + list('標做過時', o.outdated) + list('跟進咗', o.followed) + list('人物表更新', o.people) + list('進行中嘅事', o.events) + list('故事線', o.threads);
+    html += kv('關係欄位', o.bond) + kv('生活欄位', o.life_extras) + kv('約會', o.date_plan);
+    if (o.left_on_read) html += `<h3>已讀不回</h3><div class="card">${esc(o.reason || '')}</div>`;
+    html += `<details><summary>原始回覆 JSON</summary><pre class="dbgpre">${esc(d.raw || '')}</pre></details>`;
+    const lp = store.lastPrompt[c.id];
+    html += lp?.id === d.id ? `<details><summary>完整提示（${kb(b.bytes)}，只有今次開 app 最新嗰次有）</summary><pre class="dbgpre">${esc(lp.text)}</pre></details>` : '<p class="note">完整提示只會保留今次開 app 之後最新嗰次回覆。</p>';
+    html += '<button class="btn ghost" id="dbgBack" type="button">← 全部紀錄</button>';
+    openSheet(`${store.chars[c.id].settings.displayName} · 點解佢咁講`, html);
+    $('#sheetBody').querySelector('#dbgBack').onclick = () => openDebugList();
+  }
+
   // ── 關係（回憶 tab 頂） ──
   function bondHTML(c, st) {
     const b = st.bond;
@@ -666,7 +744,12 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
       <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
       <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>
+      <h3>除錯</h3>
+      <label class="toggle"><span>除錯模式<small>開咗之後，長按佢嘅泡泡會有「🔍 點解佢咁講」：睇到佢當時睇咗邊啲記憶、日誌、關係數字，同埋佢改咗啲咩。紀錄只存最近 15 次（每個角色）。</small></span><input type="checkbox" id="setDebug" ${u.debug ? 'checked' : ''}></label>
+      <p class="note">${esc(budgetLabel(store.lastBudget[id]) || '上次回覆嘅提示大小：今次開 app 仲未有回覆。')}</p>
+      <button class="btn ghost" id="dbgList" type="button">🔍 睇除錯紀錄</button>
       <h3>備份</h3>
+      <p class="note">${u.lastBackupAt ? `上次備份：${esc(fmtDay(u.lastBackupAt))}` : '未備份過。'}每 30 日會提你一次。</p>
       <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON 檔）。匯入會取代而家嘅數據；server 版匯出嘅檔都可以喺度匯入。</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" id="exportBtn" type="button">⬇︎ 匯出</button><button class="btn ghost" id="importBtn" type="button">⬆︎ 匯入</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>
       <p class="note" id="backupMsg"></p>`;
@@ -702,16 +785,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       e.target.textContent = '已儲存 ✓';
     };
     const say = (t) => (body.querySelector('#backupMsg').textContent = t);
-    body.querySelector('#exportBtn').onclick = async () => {
-      const dl = await claude.use('downloads');
-      if (!dl) return say('呢個畫面唔支援下載（試吓用電腦瀏覽器開）。');
-      try {
-        await dl.save({ filename: `pengyou-backup-${hkNow().date}.json`, data: JSON.stringify(store.exportAll()) });
-        say('已下載 ✓');
-      } catch (err) {
-        say(err?.code === 'declined' ? '取消咗。' : err?.code === 'host_unavailable' ? '呢個 app 唔可以存檔，請用瀏覽器或者電腦開。' : '下載唔到：' + (err?.message || err?.code || ''));
-      }
-    };
+    body.querySelector('#exportBtn').onclick = async () => { const r = await doBackup(); say(r.msg); renderBanner(); };
+    body.querySelector('#setDebug').onchange = (e) => { u.debug = e.target.checked; store.saveUser(); };
+    body.querySelector('#dbgList').onclick = () => openDebugList();
     body.querySelector('#importBtn').onclick = (e) => {
       if (e.target.dataset.confirm !== '1') { e.target.dataset.confirm = '1'; e.target.textContent = '會取代而家嘅數據，再撳確定'; return; }
       body.querySelector('#importFile').click();
@@ -783,6 +859,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const fbBtn = menu.querySelector('[data-act="fb"]');
     fbBtn.hidden = mm?.role !== 'char';
     fbBtn.textContent = mm?.fb ? '👎 取消「唔似佢」' : '👎 唔似佢';
+    menu.querySelector('[data-act="dbg"]').hidden = !(store.user.debug && mm?.dbg && store.debugFor(S.active).some((d) => d.id === mm.dbg));
     const pr = menu.querySelector('.photoreacts');
     const isHerPhoto = mm?.role === 'char' && mm.type === 'photo';
     pr.hidden = !isHerPhoto;
@@ -862,6 +939,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         $('#quotebar').hidden = false;
         $('#input').focus();
       } else if (act === 'copy') navigator.clipboard?.writeText(m.text || '').catch(() => {});
+      else if (act === 'dbg') openDebug(m.dbg);
       else if (act === 'fb') {
         if (m.fb) setFeedback(m, '');
         else openFeedback(m);
