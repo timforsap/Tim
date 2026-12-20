@@ -172,7 +172,7 @@ function messageHTML(m, prev) {
   return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}">
     <div class="${cls}">${inner}</div>
     ${reacts ? `<div class="reactions">${reacts}</div>` : ''}
-    <div class="meta">${fmtTime(m.deliverAt)} ${ticks}</div></div>`;
+    <div class="meta">${fmtTime(m.deliverAt)} ${ticks}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div></div>`;
 }
 
 function photoHTML(m) {
@@ -259,6 +259,9 @@ function openMenu(row, x, y) {
   const menu = $('#msgMenu');
   menu.querySelector('.reacts').innerHTML = REACTS.map((e) => `<button data-react="${e}">${e}</button>`).join('');
   menu.dataset.id = m.id;
+  const fbBtn = menu.querySelector('[data-act="fb"]');
+  fbBtn.hidden = m.role !== 'char';
+  fbBtn.textContent = m.fb ? '👎 取消「唔似佢」' : '👎 唔似佢';
   menu.hidden = false;
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
@@ -286,6 +289,7 @@ async function openAlbum(tab = 'photos') {
     if (!S.state.imageGen) body += `<p class="note">未接駁相片生成器（IMAGE_GEN_URL），所以相片以描述卡顯示；每張相嘅完整生成 prompt（identity sheet 放最前）已經儲存，接駁之後新相就會出圖。</p>`;
   } else {
     const L = r.life;
+    if (L.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(L.lowPoint.title)}</div><div class="s">第 ${L.lowPoint.day}/${L.lowPoint.days} 日</div></div>`;
     body += `<h3>今日</h3>${L.today ? `<div class="card"><div class="t">${esc(L.today.plan)}</div><div class="s">精力 ${L.today.energy}/10</div>${(L.today.events || []).map((e) => `<div class="s">· ${esc(e)}</div>`).join('')}</div>` : '<div class="empty">今日狀態未生成（佢醒咗之後會有）</div>'}`;
     body += `<h3>進行中嘅事</h3>${L.threads
       .filter((t) => t.status === 'active')
@@ -294,7 +298,8 @@ async function openAlbum(tab = 'photos') {
     if (L.resolved.length) body += `<h3>已經完結</h3>${L.resolved.map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="s">${esc(t.outcome)}（${esc(t.date)}）</div></div>`).join('')}`;
     body += `<h3>佢嘅圈子</h3><div class="circle">${L.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
     if (L.revealedSecrets.length) body += `<h3>佢同你講過嘅心事</h3>${L.revealedSecrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
-    if (L.insideJokes.length) body += `<h3>你哋嘅笑話／儀式</h3>${L.insideJokes.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+    if (L.rituals?.length) body += `<h3>你哋嘅習慣</h3>${L.rituals.map((r) => `<div class="card"><div class="t">${esc(r.title)} <span class="s">${esc(r.status)}${r.answered === false ? ' · 上次你冇回應' : ''}</span></div><div class="s">${esc(r.desc)}</div></div>`).join('')}`;
+    if (L.insideJokes.length) body += `<h3>你哋嘅笑話</h3>${L.insideJokes.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
     body += `<h3>佢嘅日記</h3>${
       L.diaryUnlocked ? (L.diary.length ? L.diary.map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : `<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>`
     }`;
@@ -306,6 +311,15 @@ async function openAlbum(tab = 'photos') {
 const SUMMARY_LABELS = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
 const CAT_LABEL = { user_fact: '關於你', preference: '喜好', event: '事件', promise: '承諾', us: '我哋', inside_joke: '笑話', my_life: '佢嘅事', fact: '事實' };
 
+const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。';
+
+function memRowHTML(m) {
+  const meta = `${CAT_LABEL[m.category] || m.category} · ${'★'.repeat(m.importance)}${m.outdated ? ' · 已過時' : ''}`;
+  const due = m.due && !m.followed ? `<div class="due">⏰ ${m.due} 會問你</div>` : '';
+  return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}</div>
+    ${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
+}
+
 async function openMemory() {
   const c = charOf(S.active);
   const r = await api(`/api/chat/${c.id}/memory`);
@@ -316,12 +330,11 @@ async function openMemory() {
   html += r.memories.length
     ? r.memories
         .map(
-          (m) => `<div class="card mem" data-mid="${m.id}"><div class="txt"><div class="cat">${CAT_LABEL[m.category] || m.category} · ${'★'.repeat(m.importance)}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div></div>
-          <button data-save title="儲存">💾</button><button data-del title="刪除">🗑️</button></div>`,
+          (m) => memRowHTML(m),
         )
         .join('')
     : '<div class="empty">仲未有記憶。</div>';
-  html += `<p class="note">所有訊息都會保存；每次回覆佢睇到最近 72 個泡泡、六格摘要，同埋按相關性、重要性、新近度揀出嘅最多 48 條記憶。重要嘢會記得好穩，但好細嘅舊細節唔保證永遠記得。</p>`;
+  html += `<p class="note">${MEM_NOTE}</p>`;
   openSheet(`${c.settings.displayName} · 記憶`, html);
   const body = $('#sheetBody');
   body.querySelector('#saveSummary').onclick = async () => {
@@ -336,12 +349,64 @@ async function openMemory() {
       await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'PUT', body: { text: row.querySelector('.mtext').textContent.trim() } });
       row.querySelector('[data-save]').textContent = '✓';
     };
+    row.querySelector('[data-pin]').onclick = async (e) => {
+      const on = !e.target.classList.contains('on');
+      await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'PUT', body: { pinned: on, ...(on ? { outdated: false } : {}) } });
+      e.target.classList.toggle('on', on);
+      row.classList.toggle('pinned', on);
+      if (on) row.classList.remove('outdated');
+    };
+    row.querySelector('[data-restore]')?.addEventListener('click', async (e) => {
+      await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'PUT', body: { outdated: false } });
+      row.classList.remove('outdated');
+      e.target.remove();
+    });
     row.querySelector('[data-del]').onclick = async () => {
       if (!confirm('刪除呢條記憶？')) return;
       await api(`/api/chat/${c.id}/memories/${mid}`, { method: 'DELETE' });
       row.remove();
     };
   });
+}
+
+const FB_REASONS = { generic: '太客服／罐頭', repeat: '重複', eager: '太熱情／太黐', ooc: '唔啱佢性格', long: '太長', question: '問題太多', other: '其他' };
+
+function openFeedback(m) {
+  const c = charOf(S.active);
+  const html = `<div class="card"><div class="s">佢講：</div>${esc(m.text || m.photo?.scene || '')}</div>
+    <h3>點解唔似佢？</h3>
+    <div class="field"><label>補充（可選，例如「佢唔會咁肉麻」）</label><input type="text" id="fbNote" maxlength="120"></div>
+    <div class="fbreasons">${Object.entries(FB_REASONS).map(([k, l]) => `<button data-reason="${k}">${l}</button>`).join('')}</div>
+    <p class="note">佢之後回覆會避開你標過嘅講法（記住最近 8 個）。</p>`;
+  openSheet(`${c.settings.displayName} · 唔似佢`, html);
+  const body = $('#sheetBody');
+  body.querySelectorAll('[data-reason]').forEach((b) => (b.onclick = async () => {
+    await api(`/api/chat/${c.id}/feedback`, { method: 'POST', body: { messageId: m.id, reason: b.dataset.reason, note: body.querySelector('#fbNote').value } });
+    m.fb = b.dataset.reason;
+    closeSheet();
+    renderMessages(false);
+  }));
+}
+
+async function loadRefs(c, box) {
+  const r = await api(`/api/chat/${c.id}/refs`);
+  box.innerHTML = `${r.current ? `<div class="refnow"><img src="${r.current}" alt="而家嘅定妝照"><span>而家用緊呢張</span></div>` : '<p>未揀。未揀之前每張相個樣都會唔同。</p>'}
+    ${r.candidates.length ? `<p>撳一張揀做定妝照：</p><div class="refgrid">${r.candidates.map((x) => `<img src="${x.url}" data-file="${esc(x.file)}" alt="候選">`).join('')}</div>` : ''}
+    <button class="btn ghost" id="refGen" type="button">生一張候選（WaveSpeed 會收費，每次角度唔同）</button>`;
+  box.querySelector('#refGen').onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = '生緊…（大約半分鐘）';
+    try {
+      await api(`/api/chat/${c.id}/refs/generate`, { method: 'POST', body: { n: 1 } });
+    } catch (err) {
+      alert('生唔到：' + err.message);
+    }
+    loadRefs(c, box);
+  };
+  box.querySelectorAll('[data-file]').forEach((img) => (img.onclick = async () => {
+    await api(`/api/chat/${c.id}/refs/pick`, { method: 'POST', body: { file: img.dataset.file } });
+    loadRefs(c, box);
+  }));
 }
 
 function openSettings() {
@@ -354,13 +419,18 @@ function openSettings() {
     <h3>性格底座（喺原本性格上微調）</h3>
     ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}"><span>${s.traits[k]}</span></div>`).join('')}
     <div class="toggle"><div>真實模式<small>隱藏親密度、心情、快捷句</small></div><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></div>
+    <div class="toggle"><div>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。</small></div><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></div>
     ${c.hasVoice ? `<div class="toggle"><div>語音<small>佢會喺啱嘅時候 send 預錄語音</small></div><input type="checkbox" id="setVoice" ${s.voice ? 'checked' : ''}></div>` : `<div class="toggle"><div>語音<small>文字＋相（廣東話角色冇語音）</small></div><span class="s">—</span></div>`}
     <div style="margin-top:14px"><button class="btn" id="saveChar">儲存</button></div>
+    ${S.state.refsEnabled ? `<h3>定妝照（佢嘅相會跟住呢張臉）</h3><div id="refBox" class="note">載入緊…</div>` : ''}
     <h3>關於你（六個角色都知道）</h3>
     <div class="field"><label>你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
     <div class="field"><label>你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
     <div class="field"><label>生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
-    <button class="btn ghost" id="saveUser">儲存我嘅資料</button>`;
+    <button class="btn ghost" id="saveUser">儲存我嘅資料</button>
+    <h3>備份</h3>
+    <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON）。匯入會取代而家嘅數據（舊檔會自動備份喺 data/ 入面）；claude.ai 版匯出嘅檔都可以喺度匯入。</p>
+    <div style="display:flex;gap:8px"><a class="btn ghost" href="/api/export" download>⬇︎ 匯出</a><button class="btn ghost" id="importBtn">⬆︎ 匯入</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>`;
   openSheet(`${s.displayName} · 設定`, html);
   const body = $('#sheetBody');
   body.querySelectorAll('[data-trait]').forEach((r) => (r.oninput = () => (r.nextElementSibling.textContent = r.value)));
@@ -369,10 +439,24 @@ function openSettings() {
     body.querySelectorAll('[data-trait]').forEach((r) => (traits[r.dataset.trait] = Number(r.value)));
     await api(`/api/chat/${c.id}/settings`, {
       method: 'PUT',
-      body: { displayName: body.querySelector('#setName').value, callUser: body.querySelector('#setCall').value, realism: body.querySelector('#setReal').checked, voice: body.querySelector('#setVoice')?.checked, traits },
+      body: { displayName: body.querySelector('#setName').value, callUser: body.querySelector('#setCall').value, realism: body.querySelector('#setReal').checked, spicy: body.querySelector('#setSpicy').checked, voice: body.querySelector('#setVoice')?.checked, traits },
     });
     await refreshState();
     body.querySelector('#saveChar').textContent = '已儲存 ✓';
+  };
+  if (S.state.refsEnabled) loadRefs(c, body.querySelector('#refBox'));
+  body.querySelector('#importBtn').onclick = () => body.querySelector('#importFile').click();
+  body.querySelector('#importFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    if (!confirm('匯入會取代而家嘅對話同記憶，確定？')) return;
+    try {
+      const r = await api('/api/import', { method: 'POST', body: JSON.parse(await f.text()) });
+      alert(`匯入咗 ${r.characters} 個角色`);
+      location.reload();
+    } catch (err) {
+      alert('匯入失敗：' + err.message);
+    }
   };
   body.querySelector('#saveUser').onclick = async () => {
     await api('/api/user', { method: 'PUT', body: { name: body.querySelector('#uName').value, job: body.querySelector('#uJob').value, birthday: body.querySelector('#uBday').value } });
@@ -473,6 +557,12 @@ function bind() {
       $('#input').focus();
     } else if (act === 'copy') {
       navigator.clipboard?.writeText(m.text || '');
+    } else if (act === 'fb') {
+      if (m.fb) {
+        await api(`/api/chat/${S.active}/feedback`, { method: 'POST', body: { messageId: id, reason: '' } });
+        delete m.fb;
+        renderMessages(false);
+      } else openFeedback(m);
     }
   };
   document.addEventListener('click', (e) => {
@@ -483,7 +573,7 @@ function bind() {
   $('#btnMemory').onclick = () => openMemory();
   $('#btnSettings').onclick = () => openSettings();
   $('#sheetClose').onclick = closeSheet;
-  $('#sheet').onclick = (e) => e.target.id === 'sheet' && closeSheet();
+  $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') closeSheet(); }; // 唔好 return false：會取消 sheet 入面所有 checkbox 嘅 click
   $('#viewer').onclick = () => ($('#viewer').hidden = true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') api(`/api/chat/${S.active}/seen`, { method: 'POST' }).catch(() => {});

@@ -1,0 +1,793 @@
+// 朋友 App（claude.ai 版）：喺 claude.ai 入面行，用你自己嘅 Claude 帳戶，數據存喺你私人嘅 artifact db。
+import { CHARACTERS, CHAR_BY_ID, stageFor } from './lib/characters.js';
+import { presence, STATUS_LABEL } from './lib/presence.js';
+import { hkNow } from './lib/time.js';
+import { Store } from './store.js';
+import { generateReply, lifeTick, maybeSummarize, getSample } from './brain.js';
+import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
+import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
+import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
+import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
+
+{
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const fmtTime = (ts) => new Date(ts).toLocaleTimeString('zh-HK', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Hong_Kong' });
+  const fmtDay = (ts) => new Date(ts).toLocaleDateString('zh-HK', { month: 'long', day: 'numeric', weekday: 'short', timeZone: 'Asia/Hong_Kong' });
+  const REACTS = ['❤️', '😂', '😮', '🥺', '😡', '👍'];
+  const TRAITS = [['clingy', '黐身度'], ['sass', '寸嘴度'], ['initiative', '主動度'], ['openness', '情緒外露']];
+
+  const store = new Store();
+  const S = { active: null, quote: null, busy: new Set(), images: {}, timers: {}, sig: '', opened: new Set(), error: null, gen: new Set(), refBusy: new Set() };
+
+  // ── 狀態計算 ──
+  const visible = (id) => {
+    const now = Date.now();
+    return store.msgs[id].filter((m) => m.deliverAt <= now);
+  };
+  const typingOf = (id) => {
+    const now = Date.now();
+    const m = store.msgs[id].find((x) => x.role === 'char' && x.typingFrom && x.typingFrom <= now && x.deliverAt > now);
+    if (m) return m.typingKind;
+    // 生成緊而且已讀咗：顯示輸入中
+    if (S.busy.has(id) && presence(CHAR_BY_ID[id], store.chars[id]).status !== 'asleep' && store.msgs[id].some((x) => x.role === 'user' && x.readAt && x.readAt <= now)) return 'typing';
+    return null;
+  };
+  const unread = (id) => {
+    const st = store.chars[id];
+    return visible(id).filter((m) => m.role === 'char' && m.deliverAt > st.lastSeenAt).length;
+  };
+
+  function charView(c) {
+    const st = store.chars[c.id];
+    return { ...c, st, pres: presence(c, st) };
+  }
+
+  function avatarHTML(c, pres, size) {
+    const name = store.chars[c.id].settings.displayName || c.name;
+    const ref = store.refs[c.id];
+    const face = ref ? `<img class="face" src="${esc(ref.url)}" alt="">` : esc([...name][0]); // 有定妝照就用佢做頭像
+    return `<div class="avatar" style="background:linear-gradient(140deg, ${c.color}, #2a2f35);width:${size}px;height:${size}px">${face}<span class="dot ${pres.status}"></span></div>`;
+  }
+
+  // ── 畫面 ──
+  function renderSwitcher() {
+    $('#switcher').innerHTML = CHARACTERS.map((c) => {
+      const v = charView(c);
+      const n = c.id === S.active ? 0 : unread(c.id);
+      return `<button class="sw ${c.id === S.active ? 'active' : ''}" data-id="${c.id}" role="tab" style="--char:${c.color}">
+        <div style="position:relative">${avatarHTML(c, v.pres, 46)}${n ? `<span class="badge">${n}</span>` : ''}</div>
+        <span class="nm">${esc(v.st.settings.displayName)}</span></button>`;
+    }).join('');
+  }
+
+  function renderHead() {
+    const c = CHAR_BY_ID[S.active];
+    const v = charView(c);
+    document.documentElement.style.setProperty('--char', c.color);
+    $('#headAvatar').innerHTML = avatarHTML(c, v.pres, 38);
+    $('#headName').textContent = v.st.settings.displayName;
+    const t = typingOf(c.id);
+    const sub = $('#headSub');
+    sub.className = t ? 'sub typing' : 'sub';
+    sub.textContent = t === 'photo' ? '揀緊相…' : t ? '輸入中…' : v.pres.status === 'online' ? '在線' : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
+    const m = $('#meters');
+    m.hidden = v.st.settings.realism;
+    if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc(stageFor(v.st.affinity).label)} · ${esc(v.st.mood.label)}</div>`;
+    if (S.chipsFor !== c.id) { S.chipsOpen = !v.st.settings.realism; S.chipsFor = c.id; renderChips(); }
+    $('#input').placeholder = v.pres.status === 'asleep' ? '佢瞓咗，醒咗先會睇…' : '打字…';
+  }
+
+  // 快捷句：💬 掣開／收；開咗「曖昧玩笑」就會有曖昧句
+  const NORMAL_LINES = ['你今日點呀？', 'send 張相嚟睇吓', '影張 selfie 嚟', '我今晚 on-call 😩', '收工啦！', '你而家做緊咩？', '早啲瞓啦'];
+  const FLIRT_LINES = ['掛住你呀', '想見你喎', '你今日係咪特別靚？', 'send 張靚相嚟獎勵我吖', '如果你喺我隔籬就好啦', '你係咪偷偷鍾意我 😏', '今晚發夢記得夢見我', '你笑起上嚟真係犯規', '咁夜仲唔瞓，係咪等緊我？', '想聽你講晚安先瞓', '你咁樣撩我，我會當真㗎', '下次見面你想做咩？'];
+  const pick = (arr, n) => arr.slice().sort(() => Math.random() - 0.5).slice(0, n);
+  function renderChips() {
+    const chips = $('#chips');
+    const st = store.chars[S.active];
+    chips.hidden = !S.chipsOpen;
+    $('#chipBtn')?.classList.toggle('on', !!S.chipsOpen);
+    if (!S.chipsOpen) return;
+    const spicy = st.settings.spicy;
+    let html = (spicy ? pick(FLIRT_LINES, 4).map((x) => `<button type="button" class="flirt">💗 ${esc(x)}</button>`) : []).concat(pick(NORMAL_LINES, spicy ? 3 : 5).map((x) => `<button type="button">${esc(x)}</button>`)).join('');
+    html += `<button type="button" class="more" data-more="1">🔄</button>`;
+    if (!spicy) html += `<span class="chipnote">想有曖昧句：⚙️ 設定開「曖昧玩笑」</span>`;
+    chips.innerHTML = html;
+  }
+
+  function renderBanner() {
+    const b = $('#banner');
+    const notes = [];
+    if (S.error) notes.push(S.error);
+    if (!store.persistent) notes.push('而家冇連到 claude.ai 嘅儲存，對話只會留喺呢個分頁（閂咗就冇）。');
+    b.hidden = !notes.length;
+    b.innerHTML = notes.map(esc).join('<br>') + (S.retry ? ' <button class="btn" id="retryBtn" type="button">再試</button>' : '');
+    const rb = $('#retryBtn');
+    if (rb) rb.onclick = () => { const id = S.retry; S.retry = null; S.error = null; renderBanner(); process(id, {}); };
+  }
+
+  function msgHTML(m, prev, byId) {
+    const now = Date.now();
+    const me = m.role === 'user';
+    const gap = !prev || prev.role !== m.role || m.deliverAt - prev.deliverAt > 5 * 60000;
+    const quoted = m.quoteId ? byId[m.quoteId] : null;
+    let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : quoted.text)}</div>` : '';
+    let cls = 'bubble';
+    if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${esc(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
+    else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
+    else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
+    else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${esc(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${esc(m.text)}</div>`; }
+    else inner += esc(m.text);
+    const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
+    const read = m.readAt && m.readAt <= now;
+    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div></div>`;
+  }
+
+  // 角色嘅相：生成咗就顯示相；生成緊／出唔到就顯示相片描述卡
+  function charPhotoHTML(m, { album = false } = {}) {
+    const p = m.photo || {};
+    if (p.url) return `<div class="photo"><img src="${esc(p.url)}" alt="${esc(p.scene)}" loading="lazy"></div>`;
+    if (p.status === 'generating') return `<div class="photocard pending"><div class="gen">📷 相傳送緊…</div><div class="scene">${esc(p.scene)}</div></div>`;
+    const fail = p.status === 'failed' && !album ? `<div class="genfail">相出唔到${p.error ? '：' + esc(p.error) : ''} <button type="button" data-regen="${m.id}">重試</button></div>` : '';
+    return `<div class="photocard"><div class="gen">相片</div><div class="scene">${esc(p.scene)}</div></div>${fail}`;
+  }
+
+  // 生成角色 send 嘅相（新相、或者重新載入之後接返）
+  function startPhotos(id) {
+    const c = CHAR_BY_ID[id];
+    for (const m of store.msgs[id]) {
+      if (m.role !== 'char' || m.type !== 'photo' || m.photo?.status !== 'generating' || S.gen.has(m.id)) continue;
+      const age = Date.now() - (m.photo.pred?.at || m.typingFrom || m.ts || 0);
+      S.gen.add(m.id);
+      const job = m.photo.pred && age < 15 * 60000 ? resumeCharPhoto(store, c, m) : age < 10 * 60000 ? generateCharPhoto(store, c, m) : Promise.reject(new Error('上次未生成完就熄咗頁面'));
+      job
+        .catch((e) => {
+          console.warn('[photo]', e);
+          m.photo.status = 'failed';
+          m.photo.error = errText(e);
+          delete m.photo.pred;
+          store.saveMessages(id, [m]);
+        })
+        .finally(() => {
+          S.gen.delete(m.id);
+          if (S.active === id) renderMessages(true);
+        });
+    }
+  }
+
+  function renderMessages(force) {
+    const id = S.active;
+    const list = visible(id);
+    const t = typingOf(id);
+    const now = Date.now();
+    const sig = `${id}|${list.length}|${t}|${list.filter((m) => m.readAt && m.readAt <= now).length}|${list.reduce((a, m) => a + (m.reactions?.filter((r) => !r.at || r.at <= now).length || 0), 0)}|${list.map((m) => (m.photoDesc ? 1 : 0) + (m.photo ? (m.photo.url ? 'u' : m.photo.status || '') : '')).join('')}`;
+    if (!force && sig === S.sig) return false;
+    const box = $('#messages');
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+    const grew = sig.split('|')[1] !== S.sig.split('|')[1] || sig.split('|')[2] !== S.sig.split('|')[2];
+    S.sig = sig;
+    const byId = Object.fromEntries(store.msgs[id].map((m) => [m.id, m]));
+    let html = store.firstChunk[id] > 0 ? '<button class="older" id="olderBtn" type="button">載入更早嘅訊息</button>' : '';
+    let day = '';
+    let prev = null;
+    for (const m of list) {
+      const d = fmtDay(m.deliverAt);
+      if (d !== day) { html += `<div class="day">${esc(d)}</div>`; day = d; prev = null; }
+      html += msgHTML(m, prev, byId);
+      prev = m;
+    }
+    if (t) html += `<div class="row her gap typingrow"><div class="bubble">${t === 'photo' ? '📷 揀緊相…' : '<span class="dots"><span></span><span></span><span></span></span>'}</div></div>`;
+    box.innerHTML = html;
+    const ob = $('#olderBtn');
+    if (ob) ob.onclick = async () => { const h = box.scrollHeight; await store.loadOlder(id); renderMessages(true); box.scrollTop = box.scrollHeight - h; };
+    if (force || near || grew) box.scrollTop = box.scrollHeight;
+    return true;
+  }
+
+  function tick() {
+    if (!S.active) return;
+    const changed = renderMessages(false);
+    if (changed) {
+      renderHead();
+      if (document.visibilityState === 'visible') markSeen();
+    }
+  }
+
+  function markSeen() {
+    const st = store.chars[S.active];
+    const lastVisible = visible(S.active).filter((m) => m.role === 'char').pop();
+    if (lastVisible && lastVisible.deliverAt > st.lastSeenAt) {
+      st.lastSeenAt = Date.now();
+      store.saveChar(S.active);
+    }
+  }
+
+  // ── 待覆／主動／每日生活 ──
+  function schedulePending(c, st) {
+    const p = presence(c, st);
+    const now = Date.now();
+    let next;
+    if (p.status === 'online') next = { mode: 'reply', dueAt: now + rand(1500, 4000) };
+    else if (p.status === 'busy') next = Math.random() < (c.busyReplyChance ?? 0.25) ? { mode: 'reply', dueAt: now + rand(20000, 120000) } : { mode: 'wake', dueAt: now + rand(8, 40) * 60000 };
+    else next = { mode: 'wake', dueAt: null };
+    if (!st.pending || st.pending.mode === 'followup') st.pending = next; // 用戶再 send：已讀不回嘅跟進改為正常覆
+    else if (st.pending.dueAt == null || (next.dueAt != null && next.dueAt < st.pending.dueAt)) st.pending = { ...st.pending, ...next };
+  }
+
+  function proactiveDue(c, st) {
+    const p = presence(c, st);
+    if (p.status === 'asleep' || st.pending) return false;
+    const msgs = store.msgs[c.id];
+    const last = msgs[msgs.length - 1];
+    const now = Date.now();
+    if (!last || now - last.deliverAt < 3 * 3600000) return false;
+    if (now - st.lastProactiveAt < (7 - (st.settings.traits.initiative || 3)) * 3600000) return false;
+    if (st.busy && now - st.lastProactiveAt < 12 * 3600000) return false; // 忙碌期少啲主動搵你
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+    const lastPro = [...msgs].reverse().find((m) => m.proactive);
+    if (lastPro && (!lastUser || lastUser.ts < lastPro.ts)) return false; // 唔會連續 send 冇回應嘅主動訊息
+    if (!msgs.some((m) => m.role === 'user')) return false; // 未傾過就唔好急住搵
+    return true;
+  }
+
+  // 儀式、生日、紀念日：喺時段內，app 開住就會出現
+  function specialDue(c, st) {
+    const p = presence(c, st);
+    if (p.status !== 'online' || st.pending) return null;
+    const msgs = store.msgs[c.id];
+    if (!msgs.some((m) => m.role === 'user')) return null;
+    const now = Date.now();
+    const last = msgs[msgs.length - 1];
+    if (last && now - last.deliverAt < 20 * 60000) return null;
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+    const lastPro = [...msgs].reverse().find((m) => m.proactive);
+    if (lastPro && (!lastUser || lastUser.ts < lastPro.ts) && now - lastPro.ts < 6 * 3600000) return null;
+    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || dueHumanSpecial(c, ensureHuman(st), store.user, msgs.slice(-300), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
+  }
+
+  // 約會：唔受「20 分鐘冇人講嘢」限制（約會期間佢會主動 send 現場相）
+  function dateDue(c, st) {
+    if (st.pending) return null;
+    if (presence(c, st).status === 'asleep') return null;
+    if (!store.msgs[c.id].some((m) => m.role === 'user')) return null;
+    return dueDateSpecial(c, ensureTogether(st), store.user);
+  }
+
+  function handleError(e, id) {
+    console.error(e);
+    const code = e?.code;
+    if (code === 'not_granted' || code === 'sampling_disabled') S.error = '要允許呢個 app 使用 Claude，角色先覆到你。';
+    else if (code === 'rate_limited') S.error = '你嘅 Claude 用量暫時到咗上限，遲啲再試。';
+    else if (code === 'refused') S.error = '佢已讀咗，但今次冇覆（Claude 拒絕咗呢個回覆）。';
+    else S.error = '頭先連 Claude 出咗問題。';
+    if (['upstream_error', 'invalid_json', 'empty_completion', undefined].includes(code) || code === 'rate_limited') S.retry = id;
+    renderBanner();
+  }
+
+  async function process(id, { open = false } = {}) {
+    if (S.busy.has(id)) return;
+    const c = CHAR_BY_ID[id];
+    const st = store.chars[id];
+    const p = presence(c, st);
+    const sample = await getSample();
+    if (!sample) { S.error = '呢頁要喺 claude.ai 入面開，角色先覆到你。'; renderBanner(); return; }
+
+    // 每日生活（佢醒咗、新一日、有傾過偈先做）
+    if (open && p.status !== 'asleep' && st.life.today?.date !== hkNow().date && store.msgs[id].some((m) => m.role === 'user')) {
+      S.busy.add(id);
+      try { await lifeTick(store, id); } catch (e) { console.warn('[lifeTick]', e); }
+      S.busy.delete(id);
+    }
+
+    let mode = null;
+    let special = null;
+    if (st.pending) {
+      const ready = p.status !== 'asleep' && (st.pending.dueAt == null || st.pending.dueAt <= Date.now());
+      if (ready) mode = st.pending.mode;
+      else if (st.pending.dueAt) armTimer(id, st.pending.dueAt - Date.now());
+    } else if ((special = dateDue(c, st) || specialDue(c, st))) mode = 'proactive';
+    else if (open && proactiveDue(c, st)) mode = 'proactive';
+    if (!mode) return;
+
+    const pend = st.pending;
+    st.pending = null;
+    S.busy.add(id);
+    const images = S.images[id];
+    try {
+      const photoCapped = store.photoCapReached();
+      const photoGen = store.user.photoGen !== false && !photoCapped && (await photoGenStatus()).ok;
+      if (special?.kind === 'throwback') {
+        // 舊相回憶：send 返同一張相（唔使再生成、唔使錢）
+        const t = Date.now();
+        const old = special.photo;
+        const tm = store.pushMessage(id, { role: 'char', type: 'photo', text: '', photo: { scene: old.photo.scene, url: old.photo.url, assetId: old.photo.assetId, showsFace: old.photo.showsFace, throwback: old.id, status: 'done' }, typingFrom: t, typingKind: 'photo', deliverAt: t + 4000, ts: t + 4000, proactive: true, reactions: [] });
+        store.saveMessages(id, [tm]);
+        st.lastThrowbackAt = t;
+      }
+      if (special?.sub === 'capsule-open' && st.capsule) {
+        // 時間膠囊：先 send 封信原文
+        const t = Date.now();
+        const lm = store.pushMessage(id, { role: 'char', type: 'letter', text: st.capsule.text, letterAt: st.capsule.writtenAt, typingFrom: t, typingKind: 'typing', deliverAt: t + 5000, ts: t + 5000, proactive: true, reactions: [] });
+        store.saveMessages(id, [lm]);
+      }
+      const seed = special ? special.seed + occasionExtra(st, special) : undefined;
+      await generateReply(store, id, mode, images, { seed, photoGen, photoCapped });
+      startPhotos(id);
+      if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
+      else if (special?.sub) { markHumanDone(st, special); store.saveChar(id); }
+      else if (special?.kind === 'throwback') { st.occasions[special.key] = Date.now(); store.saveChar(id); }
+      else if (special) { markSpecialDone(st, special); store.saveChar(id); }
+      delete S.images[id];
+      S.error = null;
+      S.retry = null;
+      renderBanner();
+    } catch (e) {
+      if (pend && !st.pending) st.pending = { ...pend, dueAt: Date.now() };
+      handleError(e, id);
+    } finally {
+      S.busy.delete(id);
+      store.saveChar(id);
+    }
+    if (st.pending) return process(id, {}); // 生成期間用戶又 send 咗
+    maybeSummarize(store, id).catch((e) => console.warn('[summary]', e));
+  }
+
+  function armTimer(id, ms) {
+    clearTimeout(S.timers[id]);
+    S.timers[id] = setTimeout(() => process(id, {}), Math.max(1000, Math.min(ms, 2 ** 31 - 1)));
+  }
+
+  // ── 送出 ──
+  async function send(text, file) {
+    const id = S.active;
+    const c = CHAR_BY_ID[id];
+    const st = store.chars[id];
+    const now = Date.now();
+    const m = { role: 'user', type: 'text', text: String(text).slice(0, 4000), ts: now, deliverAt: now, reactions: [] };
+    if (S.quote) m.quoteId = S.quote.id;
+    S.quote = null;
+    $('#quotebar').hidden = true;
+    if (file) {
+      const blob = await shrink(file);
+      let up = null;
+      try { up = await store.uploadPhoto(blob); } catch (e) { console.warn('[upload]', e); }
+      m.type = 'photo';
+      m.url = up?.url || URL.createObjectURL(blob);
+      if (up) m.assetId = up.assetId;
+      S.images[id] = [blob];
+    }
+    const msg = store.pushMessage(id, m);
+    store.saveMessages(id, [msg]);
+    const hint = detectStatusHint(msg.text, now);
+    if (hint) st.userHint = hint; // 只有呢個角色知道
+    schedulePending(c, st);
+    store.saveChar(id);
+    renderMessages(true);
+    process(id, {});
+  }
+
+  function shrink(file) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(1, 1280 / Math.max(img.width, img.height));
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(img.width * s);
+        cv.height = Math.round(img.height * s);
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        cv.toBlob((b) => resolve(b || file), 'image/jpeg', 0.85);
+        URL.revokeObjectURL(img.src);
+      };
+      img.onerror = () => resolve(file);
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  function switchTo(id) {
+    S.active = id;
+    S.quote = null;
+    S.sig = '';
+    $('#quotebar').hidden = true;
+    store.user.activeChar = id;
+    store.saveUser();
+    renderSwitcher();
+    renderHead();
+    renderMessages(true);
+    markSeen();
+    process(id, { open: true });
+  }
+
+  // ── 面板 ──
+  function openSheet(title, html) {
+    $('#sheetTitle').textContent = title;
+    $('#sheetBody').innerHTML = html;
+    $('#sheet').hidden = false;
+  }
+  const closeSheet = () => ($('#sheet').hidden = true);
+
+  function openAlbum(tab = 'photos') {
+    const c = CHAR_BY_ID[S.active];
+    const st = ensureTogether(store.chars[c.id]);
+    const T = [['photos', '相片'], ['byme', '你幫佢影'], ['us', '回憶'], ['life', '佢嘅生活']];
+    const tabs = `<div class="tabs">${T.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    let body = '';
+    const herPhotos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char' && !m.photo?.throwback);
+    const monthOf = (m) => { const d = hkNow(m.deliverAt).date; return `${d.slice(0, 4)} 年 ${+d.slice(5, 7)} 月`; };
+    const cell = (p) => `<div>${charPhotoHTML(p, { album: true })}<div class="cap">${esc(p.text)}</div><div class="when">${esc(fmtDay(p.deliverAt))}</div></div>`;
+    const byMonth = (list) => {
+      const groups = [];
+      for (const p of list.slice().reverse()) {
+        const k = monthOf(p);
+        if (!groups.length || groups[groups.length - 1].k !== k) groups.push({ k, items: [] });
+        groups[groups.length - 1].items.push(p);
+      }
+      return groups.map((g) => `<h3>${esc(g.k)}</h3><div class="grid">${g.items.map(cell).join('')}</div>`).join('');
+    };
+    if (tab === 'photos') {
+      body = herPhotos.length ? byMonth(herPhotos) : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
+      body += '<p class="note">長按佢張相可以話「好靚」「再影一張」「呢件衫正」，佢會記住你鍾意咩相。生成唔到嘅相以「相片描述」顯示。</p>';
+    } else if (tab === 'byme') {
+      const mine = herPhotos.filter((m) => m.photo?.byUser);
+      body = mine.length ? byMonth(mine) : '<div class="empty">約會嗰陣「你幫佢影」嘅相會喺度。約佢出街先啦。</div>';
+    } else if (tab === 'us') {
+      const up = upcomingDate(st);
+      const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
+      body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
+      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
+      if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
+      ensureHuman(st);
+      if (st.capsule) body += `<h3>時間膠囊</h3><div class="card"><div class="t">${st.capsule.opened ? '💌 已經打開' : `🔒 ${esc(mdLabel(hkNow(st.capsule.openAt).date))} 先開得`}</div><div class="s">${esc(fmtDay(st.capsule.writtenAt))} 寫${st.capsule.opened ? '' : '，佢唔肯講寫咗咩'}</div></div>`;
+      if (TEACH[c.id] && st.lessons.length) body += `<h3>佢教過你嘅${esc(TEACH[c.id].replace(/（.*）/, ''))}</h3>${st.lessons.slice().reverse().map((l) => `<div class="card"><div class="t">${esc(l.word)}</div><div class="s">${esc(l.meaning)}${l.quizzed ? ' · 考過你' : ''}</div></div>`).join('')}`;
+      if (st.objects.length) body += `<h3>佢擺住嘅嘢</h3>${st.objects.slice().reverse().map((o) => `<div class="card"><div class="t">🎁 ${esc(o.name)}</div><div class="s">${esc(o.from)}</div></div>`).join('')}`;
+    } else {
+      const L = st.life;
+      if (st.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(st.lowPoint.title)}</div><div class="s">第 ${st.lowPoint.day}/${st.lowPoint.days} 日</div></div>`;
+      body += `<h3>今日</h3>${L.today ? `<div class="card"><div class="t">${esc(L.today.plan)}</div><div class="s">精力 ${L.today.energy}/10</div>${L.today.events.map((e) => `<div class="s">· ${esc(e)}</div>`).join('')}</div>` : '<div class="empty">今日狀態未生成（同佢傾過、佢醒咗之後會有）</div>'}`;
+      body += `<h3>進行中嘅事</h3>${L.threads.filter((t) => t.status === 'active').map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="bar"><i style="width:${t.progress * 10}%"></i></div><div class="s">${esc(t.log[t.log.length - 1])}</div></div>`).join('')}`;
+      if (L.resolved.length) body += `<h3>佢嘅人生時間線</h3><div class="timeline">${L.resolved.slice().reverse().map((t) => `<div class="card"><div class="t">${esc(t.title)} <span class="s">${esc(t.date)}</span></div><div class="s">${esc(t.outcome)}</div>${t.advice ? `<div class="s you">💬 你話過：${esc(t.advice)}</div>` : ''}</div>`).join('')}</div>`;
+      if (st.busy) body = `<div class="card low"><div class="t">⏳ 佢呢排好忙：${esc(st.busy.title)}</div><div class="s">第 ${st.busy.day}/${st.busy.days} 日</div></div>` + body;
+      body += `<h3>佢嘅圈子</h3><div class="circle">${L.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
+      const secrets = st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean);
+      if (secrets.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+      const rits = ritualSummary(c, st, store.msgs[c.id].slice(-200));
+      if (rits.length) body += `<h3>你哋嘅習慣</h3>${rits.map((r) => `<div class="card"><div class="t">${esc(r.title)} <span class="s">${esc(r.status)}${r.answered === false ? ' · 上次你冇回應' : ''}</span></div><div class="s">${esc(r.desc)}</div></div>`).join('')}`;
+      if (st.insideJokes.length) body += `<h3>你哋嘅笑話</h3>${st.insideJokes.slice(-10).map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+      body += `<h3>佢嘅日記</h3>${st.affinity >= 60 ? (L.diary.length ? L.diary.slice(-14).reverse().map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : '<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>'}`;
+    }
+    openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
+    $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
+  }
+
+  const SUM = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
+  const CAT = { user_fact: '關於你', preference: '喜好', event: '事件', promise: '承諾', us: '我哋', inside_joke: '笑話', my_life: '佢嘅事', fact: '事實' };
+
+  const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。';
+
+  function memRowHTML(m) {
+    const meta = `${CAT[m.category] || esc(m.category)} · ${'★'.repeat(m.importance)}${m.outdated ? ' · 已過時' : ''}`;
+    const due = m.due && !m.followed ? `<div class="due">⏰ ${esc(m.due)} 會問你</div>` : '';
+    return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}</div>${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
+  }
+
+  // ── 「唔似佢」 ──
+  function setFeedback(m, reason, note = '') {
+    const st = store.chars[S.active];
+    st.feedback = (st.feedback || []).filter((f) => f.messageId !== m.id);
+    if (reason) {
+      st.feedback.push({ messageId: m.id, text: m.text || m.photo?.scene || '', reason, note: note.slice(0, 120), ts: Date.now() });
+      st.feedback = st.feedback.slice(-30);
+      m.fb = reason;
+    } else delete m.fb;
+    store.saveChar(S.active);
+    store.saveMessages(S.active, [m]);
+    renderMessages(true);
+  }
+
+  function openFeedback(m) {
+    const st = store.chars[S.active];
+    const html = `<div class="card"><div class="s">佢講：</div>${esc(m.text || m.photo?.scene || '')}</div>
+      <h3>點解唔似佢？</h3>
+      <div class="field"><label for="fbNote">補充（可選，例如「佢唔會咁肉麻」）</label><input type="text" id="fbNote" maxlength="120"></div>
+      <div class="fbreasons">${Object.entries(FEEDBACK_REASONS).map(([k, l]) => `<button type="button" data-reason="${k}">${l}</button>`).join('')}</div>
+      <p class="note">佢之後回覆會避開你標過嘅講法（記住最近 8 個）。</p>`;
+    openSheet(`${st.settings.displayName} · 唔似佢`, html);
+    const body = $('#sheetBody');
+    body.querySelectorAll('[data-reason]').forEach((b) => (b.onclick = () => { setFeedback(m, b.dataset.reason, body.querySelector('#fbNote').value); closeSheet(); }));
+  }
+
+  function openMemory() {
+    const id = S.active;
+    const st = store.chars[id];
+    const mems = [...st.memories].sort((a, b) => (b.updated || b.ts) - (a.updated || a.ts));
+    let html = '<h3>摘要（佢腦入面嘅六格）</h3>';
+    for (const [k, l] of Object.entries(SUM)) html += `<div class="field"><label for="sum-${k}">${l}</label><textarea id="sum-${k}" data-sum="${k}">${esc(st.summary[k])}</textarea></div>`;
+    html += `<button class="btn" id="saveSummary" type="button">儲存摘要</button><h3>記憶（${mems.length}）</h3>`;
+    html += mems.length ? mems.map(memRowHTML).join('') : '<div class="empty">仲未有記憶。</div>';
+    html += `<p class="note">${MEM_NOTE}</p>`;
+    openSheet(`${st.settings.displayName} · 記憶`, html);
+    const body = $('#sheetBody');
+    body.querySelector('#saveSummary').onclick = (e) => {
+      body.querySelectorAll('[data-sum]').forEach((t) => (st.summary[t.dataset.sum] = t.value.slice(0, 2000)));
+      store.saveChar(id);
+      e.target.textContent = '已儲存 ✓';
+    };
+    body.querySelectorAll('.mem').forEach((row) => {
+      const m = st.memories.find((x) => x.id === row.dataset.mid);
+      row.querySelector('[data-save]').onclick = (e) => { m.text = row.querySelector('.mtext').textContent.trim().slice(0, 500); m.updated = Date.now(); store.saveChar(id); e.target.textContent = '✓'; };
+      row.querySelector('[data-pin]').onclick = (e) => {
+        m.pinned = !m.pinned;
+        if (m.pinned) m.outdated = false;
+        m.updated = Date.now();
+        store.saveChar(id);
+        e.target.classList.toggle('on', m.pinned);
+        row.classList.toggle('pinned', m.pinned);
+        row.classList.toggle('outdated', !!m.outdated);
+      };
+      row.querySelector('[data-restore]')?.addEventListener('click', (e) => { m.outdated = false; store.saveChar(id); row.classList.remove('outdated'); e.target.remove(); });
+      row.querySelector('[data-del]').onclick = (e) => {
+        if (e.target.dataset.confirm !== '1') { e.target.dataset.confirm = '1'; e.target.textContent = '確定？'; return; }
+        st.memories = st.memories.filter((x) => x.id !== m.id);
+        store.saveChar(id);
+        row.remove();
+      };
+    });
+  }
+
+  function openSettings() {
+    const id = S.active;
+    const c = CHAR_BY_ID[id];
+    const st = store.chars[id];
+    const s = st.settings;
+    const u = store.user;
+    const html = `<h3>${esc(c.fullName)} · ${c.age} · ${esc(c.langLabel)}</h3>
+      <div class="field"><label for="setName">顯示名</label><input type="text" id="setName" value="${esc(s.displayName)}"></div>
+      <div class="field"><label for="setCall">佢點叫你（留空 = 佢自己決定）</label><input type="text" id="setCall" value="${esc(s.callUser)}"></div>
+      <h3>性格底座（喺原本性格上微調）</h3>
+      ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}" aria-label="${l}"><span>${s.traits[k]}</span></div>`).join('')}
+      <label class="toggle"><span>真實模式<small>隱藏親密度同心情；快捷句預設收埋（撳 💬 開返）</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
+      <label class="toggle"><span>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。開咗之後，💬 快捷句會有 💗 曖昧句俾你撳。（即時生效）</small></span><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></label>
+      <div class="toggle"><span>語音<small>claude.ai 版本暫時冇語音（文字＋相）</small></span><span class="s">—</span></div>
+      <h3>真實相片</h3>
+      <label class="toggle"><span>用 WaveSpeed 生成相<small>六個角色共用。每張大約 US$0.05–0.06（約 HK$0.35–0.46），由你嘅 WaveSpeed 帳戶扣。熄咗就只係顯示相片描述。</small></span><input type="checkbox" id="setPhotoGen" ${u.photoGen !== false ? 'checked' : ''}></label>
+      <p class="note" id="pgStatus">檢查緊連接器…</p>
+      <p class="note" id="pgStats"></p>
+      <div class="field"><label for="setCap">每日最多幾多張相（0 = 唔限）</label><input type="number" id="setCap" min="0" max="200" value="${Number(u.photoCap) || 0}"></div>
+      <h3>似真人</h3>
+      <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。六個角色共用。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
+      <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>
+      <div id="refBox"></div>
+      <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
+      <h3>關於你（六個角色都知道）</h3>
+      <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
+      <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
+      <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
+      <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>
+      <h3>備份</h3>
+      <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON 檔）。匯入會取代而家嘅數據；server 版匯出嘅檔都可以喺度匯入。</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" id="exportBtn" type="button">⬇︎ 匯出</button><button class="btn ghost" id="importBtn" type="button">⬆︎ 匯入</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>
+      <p class="note" id="backupMsg"></p>`;
+    openSheet(`${s.displayName} · 設定`, html);
+    const body = $('#sheetBody');
+    body.querySelector('#setSpicy').onchange = (e) => { s.spicy = e.target.checked; store.saveChar(id); renderChips(); };
+    body.querySelector('#setMishaps').onchange = (e) => { u.mishaps = e.target.checked; store.saveUser(); };
+    body.querySelector('#setFuzzy').onchange = (e) => { u.fuzzyMemory = e.target.checked; store.saveUser(); };
+    body.querySelector('#setCap').onchange = (e) => { u.photoCap = Math.max(0, Math.min(200, Math.round(+e.target.value || 0))); e.target.value = u.photoCap; store.saveUser(); };
+    const ps = store.photoStats();
+    body.querySelector('#pgStats').textContent = `今個月：${ps.count} 張相${ps.refs ? `＋${ps.refs} 張定妝照候選` : ''}，大約 US$${ps.usd.toFixed(2)}（約 HK$${(ps.usd * 7.8).toFixed(1)}，估計）。今日 ${ps.dayCount} 張。`;
+    photoBalance().then((b) => { const el = body.querySelector('#pgStats'); if (el && b != null) el.textContent += ` WaveSpeed 餘額：US$${b.toFixed(2)}${b < 1 ? '（就快用完，可以去 wavespeed.ai 增值）' : ''}`; });
+    body.querySelector('#setPhotoGen').onchange = (e) => { u.photoGen = e.target.checked; store.saveUser(); };
+    photoGenStatus(true).then((r) => {
+      const el = body.querySelector('#pgStatus');
+      if (!el) return;
+      el.textContent = r.ok ? 'WaveSpeed 連接器：已連接 ✓' : r.reason;
+      if (r.ok) renderRefBox(id, body.querySelector('#refBox'));
+    });
+    body.querySelectorAll('[data-trait]').forEach((r) => (r.oninput = () => (r.nextElementSibling.textContent = r.value)));
+    body.querySelector('#saveChar').onclick = (e) => {
+      const name = body.querySelector('#setName').value.trim();
+      if (name) s.displayName = name.slice(0, 20);
+      s.callUser = body.querySelector('#setCall').value.trim().slice(0, 20);
+      s.realism = body.querySelector('#setReal').checked;
+      s.spicy = body.querySelector('#setSpicy').checked;
+      body.querySelectorAll('[data-trait]').forEach((r) => (s.traits[r.dataset.trait] = Number(r.value)));
+      store.saveChar(id);
+      S.chipsFor = null; // 真實模式可能改咗
+      renderSwitcher();
+      renderHead();
+      e.target.textContent = '已儲存 ✓';
+    };
+    const say = (t) => (body.querySelector('#backupMsg').textContent = t);
+    body.querySelector('#exportBtn').onclick = async () => {
+      const dl = await claude.use('downloads');
+      if (!dl) return say('呢個畫面唔支援下載（試吓用電腦瀏覽器開）。');
+      try {
+        await dl.save({ filename: `pengyou-backup-${hkNow().date}.json`, data: JSON.stringify(store.exportAll()) });
+        say('已下載 ✓');
+      } catch (err) {
+        say(err?.code === 'declined' ? '取消咗。' : err?.code === 'host_unavailable' ? '呢個 app 唔可以存檔，請用瀏覽器或者電腦開。' : '下載唔到：' + (err?.message || err?.code || ''));
+      }
+    };
+    body.querySelector('#importBtn').onclick = (e) => {
+      if (e.target.dataset.confirm !== '1') { e.target.dataset.confirm = '1'; e.target.textContent = '會取代而家嘅數據，再撳確定'; return; }
+      body.querySelector('#importFile').click();
+    };
+    body.querySelector('#importFile').onchange = async (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      if (!f) return;
+      try {
+        const n = await store.importAll(await f.text());
+        say(`匯入咗 ${n} 個角色 ✓`);
+        $('#userStatus').value = store.user.status;
+        renderSwitcher();
+        renderMessages(true);
+        renderHead();
+      } catch (err) {
+        say('匯入失敗：' + (err?.message || err));
+      }
+    };
+    body.querySelector('#saveUser').onclick = (e) => {
+      const n = body.querySelector('#uName').value.trim();
+      if (n) u.name = n.slice(0, 30);
+      u.job = body.querySelector('#uJob').value.slice(0, 200);
+      u.birthday = body.querySelector('#uBday').value.slice(0, 20);
+      store.saveUser();
+      e.target.textContent = '已儲存 ✓';
+    };
+  }
+
+  // 定妝照：之後所有出樣嘅相都跟住呢張臉畫
+  function renderRefBox(id, box) {
+    if (!box || S.active !== id) return;
+    const c = CHAR_BY_ID[id];
+    const ref = store.refs[id];
+    const cands = store.refCands[id] || [];
+    const busy = S.refBusy.has(id);
+    box.innerHTML = `<h3>${esc(c.name)} 嘅定妝照</h3>
+      <p class="note">揀一張做佢嘅樣，之後佢 send 出樣嘅相都會跟住呢張臉（衫同背景會跟返場景）。唔出樣嘅相唔會用。冇定妝照就淨係跟文字描述畫，每張相個樣可能唔同。</p>
+      ${ref ? `<div class="refnow"><img src="${esc(ref.url)}" alt="${esc(c.name)} 而家嘅定妝照"><span class="s">而家用緊呢張 <button class="btn ghost" type="button" id="refClear">唔用</button></span></div>` : ''}
+      ${cands.length ? `<p class="note">撳一張揀佢做定妝照：</p><div class="refgrid">${cands.map((x, i) => `<img src="${esc(x.url)}" data-pick="${i}" alt="候選 ${i + 1}">`).join('')}</div>` : ''}
+      <button class="btn ghost" type="button" id="refGen" ${busy ? 'disabled' : ''}>${busy ? '生成緊（大約半分鐘至 1 分鐘）…' : cands.length ? '唔啱？再生一張（大約 US$0.05）' : '生一張（大約 US$0.05）'}</button>
+      <p class="note" id="refMsg"></p>`;
+    box.querySelector('#refGen').onclick = async () => {
+      S.refBusy.add(id);
+      renderRefBox(id, box);
+      let msg = '';
+      try {
+        await generateRefCandidates(store, c, 1);
+        msg = '撳張相揀佢；唔啱心水就再生一張（每次角度唔同）。';
+      } catch (e) {
+        msg = '生成唔到：' + errText(e);
+      }
+      S.refBusy.delete(id);
+      if (!box.isConnected) return;
+      renderRefBox(id, box);
+      box.querySelector('#refMsg').textContent = msg;
+    };
+    box.querySelectorAll('[data-pick]').forEach((img) => (img.onclick = () => { pickRef(store, id, Number(img.dataset.pick)); store.refCands[id] = []; renderRefBox(id, box); box.querySelector('#refMsg').textContent = '已設定 ✓'; }));
+    const clr = box.querySelector('#refClear');
+    if (clr) clr.onclick = async () => { await store.clearRef(id); renderRefBox(id, box); };
+  }
+
+  // ── 事件 ──
+  function openMenu(row, x, y) {
+    const menu = $('#msgMenu');
+    menu.querySelector('.reacts').innerHTML = REACTS.map((e) => `<button type="button" data-react="${e}">${e}</button>`).join('');
+    menu.dataset.id = row.dataset.id;
+    const mm = store.msgs[S.active].find((x) => x.id === row.dataset.id);
+    const fbBtn = menu.querySelector('[data-act="fb"]');
+    fbBtn.hidden = mm?.role !== 'char';
+    fbBtn.textContent = mm?.fb ? '👎 取消「唔似佢」' : '👎 唔似佢';
+    const pr = menu.querySelector('.photoreacts');
+    const isHerPhoto = mm?.role === 'char' && mm.type === 'photo';
+    pr.hidden = !isHerPhoto;
+    if (isHerPhoto) pr.innerHTML = Object.entries(PHOTO_REACTIONS).map(([k, v]) => `<button type="button" data-preact="${k}">${v.label}</button>`).join('');
+    menu.hidden = false;
+    menu.style.left = Math.min(Math.max(8, x - menu.offsetWidth / 2), innerWidth - menu.offsetWidth - 8) + 'px';
+    menu.style.top = Math.min(Math.max(8, y - menu.offsetHeight - 10), innerHeight - menu.offsetHeight - 8) + 'px';
+  }
+
+  function bind() {
+    $('#switcher').onclick = (e) => { const b = e.target.closest('.sw'); if (b && b.dataset.id !== S.active) switchTo(b.dataset.id); };
+    $('#userStatus').onchange = (e) => { store.user.status = e.target.value; store.user.statusSince = Date.now(); store.saveUser(); };
+    const input = $('#input');
+    input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(120, input.scrollHeight) + 'px'; };
+    input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('#composer').requestSubmit(); } };
+    $('#composer').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); if (!t) return; input.value = ''; input.style.height = 'auto'; send(t); };
+    $('#fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; const cap = input.value.trim(); input.value = ''; send(cap, f); };
+    $('#chips').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.more) return renderChips();
+      send(b.textContent.replace(/^💗 /, ''));
+      renderChips();
+    };
+    $('#chipBtn').onclick = () => { S.chipsOpen = !S.chipsOpen; renderChips(); };
+    $('#quoteCancel').onclick = () => { S.quote = null; $('#quotebar').hidden = true; };
+
+    const box = $('#messages');
+    box.addEventListener('click', (e) => {
+      const img = e.target.closest('.photo img');
+      if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; return; }
+      const rb = e.target.closest('[data-regen]');
+      if (rb) {
+        const m = store.msgs[S.active].find((x) => x.id === rb.dataset.regen);
+        if (!m) return;
+        m.photo.status = 'generating';
+        m.photo.error = '';
+        m.typingFrom = Date.now(); // 重新計時
+        store.saveMessages(S.active, [m]);
+        startPhotos(S.active);
+        renderMessages(true);
+      }
+    });
+    $('#sheetBody').addEventListener('click', (e) => { const img = e.target.closest('.grid .photo img, .refnow img'); if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; } });
+    const menuFor = (e) => { const row = e.target.closest('.row[data-id]'); if (!row) return; e.preventDefault(); openMenu(row, e.clientX ?? e.touches?.[0]?.clientX ?? 100, e.clientY ?? e.touches?.[0]?.clientY ?? 100); };
+    box.addEventListener('contextmenu', menuFor);
+    box.addEventListener('dblclick', menuFor);
+    let press;
+    box.addEventListener('touchstart', (e) => (press = setTimeout(() => menuFor(e), 450)), { passive: true });
+    box.addEventListener('touchend', () => clearTimeout(press));
+    box.addEventListener('touchmove', () => clearTimeout(press), { passive: true });
+
+    const menu = $('#msgMenu');
+    menu.onclick = (e) => {
+      const m = store.msgs[S.active].find((x) => x.id === menu.dataset.id);
+      const react = e.target.closest('[data-react]');
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      const preact = e.target.closest('[data-preact]')?.dataset.preact;
+      menu.hidden = true;
+      if (!m) return;
+      if (preact) {
+        // 對佢張相有反應：記低佢鍾意咩相，再引用張相講出嚟
+        addPhotoPref(store.chars[S.active], m, preact);
+        S.quote = m;
+        send(PHOTO_REACTIONS[preact].text);
+        return;
+      }
+      if (react) {
+        const mine = (m.reactions || []).find((r) => r.by === 'user');
+        const emoji = mine?.emoji === react.dataset.react ? '' : react.dataset.react;
+        m.reactions = (m.reactions || []).filter((r) => r.by !== 'user').concat(emoji ? [{ by: 'user', emoji }] : []);
+        store.saveMessages(S.active, [m]);
+        renderMessages(true);
+      } else if (act === 'quote') {
+        S.quote = m;
+        $('#quoteText').textContent = m.type === 'photo' ? '📷 ' + (m.text || '相片') : m.text;
+        $('#quotebar').hidden = false;
+        $('#input').focus();
+      } else if (act === 'copy') navigator.clipboard?.writeText(m.text || '').catch(() => {});
+      else if (act === 'fb') {
+        if (m.fb) setFeedback(m, '');
+        else openFeedback(m);
+      }
+    };
+    document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) menu.hidden = true; });
+    $('#btnAlbum').onclick = () => openAlbum();
+    $('#btnMemory').onclick = () => openMemory();
+    $('#btnSettings').onclick = () => openSettings();
+    $('#sheetClose').onclick = closeSheet;
+    $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') closeSheet(); }; // 唔好 return false：會取消 sheet 入面所有 checkbox 嘅 click
+    $('#viewer').onclick = () => ($('#viewer').hidden = true);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { markSeen(); process(S.active, { open: true }); } });
+  }
+
+  async function main() {
+    bind();
+    store.onError = (e) => { if (e?.code === 'quota_exceeded') { S.error = '儲存空間滿咗，新訊息可能存唔到。'; renderBanner(); } };
+    await store.init();
+    $('#loading').hidden = true;
+    if (expireStatus(store.user)) store.saveUser();
+    $('#userStatus').value = store.user.status;
+    renderBanner();
+    for (const c of CHARACTERS) startPhotos(c.id); // 接返上次未完成嘅相
+    switchTo(CHAR_BY_ID[store.user.activeChar] ? store.user.activeChar : CHARACTERS[0].id);
+    setInterval(tick, 400);
+    setInterval(renderSwitcher, 5000);
+    // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
+    setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); $('#userStatus').value = store.user.status; } }, 60000);
+    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || dateDue(c, store.chars[c.id]) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
+  }
+  main();
+}
