@@ -13,7 +13,8 @@
 <div id="app">
   <header class="top">
     <div class="switcher" id="switcher" role="tablist" aria-label="角色"></div>
-    <label class="mystatus" title="你今日嘅狀態（佢哋會知）">
+    <label class="mystatus" id="myStatusBox" title="你今日嘅狀態（佢哋會知）">
+      <span id="statusIcon" aria-hidden="true">😌</span>
       <select id="userStatus" aria-label="我嘅狀態">
         <option value="normal">😌 平常</option>
         <option value="ot">💻 OT 中</option>
@@ -32,6 +33,7 @@
     </div>
     <div class="meters" id="meters" hidden></div>
     <nav class="actions">
+      <button id="btnBond" title="我哋嘅關係同回憶" aria-label="關係">❤️</button>
       <button id="btnAlbum" title="相簿／佢嘅生活" aria-label="相簿">🖼️</button>
       <button id="btnMemory" title="記憶" aria-label="記憶">🧠</button>
       <button id="btnSettings" title="設定" aria-label="設定">⚙️</button>

@@ -9,7 +9,7 @@ import { uid8 } from './store.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, liveDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
-import { bondNotes, applyBondOutput, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
+import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
 
 const WINDOW = 72;
@@ -102,7 +102,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     used = { msgs, memories, archive };
     return [
       { key: 'intro', label: '開場', text: '你而家扮演以下角色，同用戶喺手機 messaging app 傾偈。全程保持角色。' },
-      { key: 'persona', label: '性格', text: personaBlock(c, { voice: false }) },
+      { key: 'persona', label: '性格', text: personaBlock(c, { voice: false, stages: false }) },
       { key: 'dynamic', label: '而家、今日、摘要、記憶', text: dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive, stageOverride }) },
       { key: 'bond', label: '關係', text: bondNotes(c, ensureBond(st), store.user, mode), cap: true },
       { key: 'together', label: '約會同地方', text: togetherNotes(c, ensureTogether(st), store.user), cap: true },
@@ -111,7 +111,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
       { key: 'photocap', label: '相片額度', text: extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '' },
       { key: 'chat', label: `對話（${msgs.length} 個泡泡）`, text: `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}` },
-      { key: 'image', label: '相', text: images?.length ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : '' },
+      { key: 'image', label: '相', text: !images?.length ? '' : images.length === 1 ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : `（用戶最新嗰 ${images.length} 張相依次附喺呢個訊息，你全部睇得到；user_photo_description 每張都寫埋。）` },
       { key: 'task', label: '任務', text: mode === 'proactive' ? '而家冇新訊息，輪到你主動 send。' : mode === 'followup' ? '你之前已讀未覆，而家返嚟講。' : '而家覆用戶。' },
       { key: 'format', label: '回覆格式', text: REPLY_FORMAT },
     ];
@@ -132,7 +132,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   const out = await sample.json(fit.text, { cache: false, modelTier: 'default', ...(images?.length ? { images } : {}) });
   if (!out || typeof out !== 'object' || !Array.isArray(out.bubbles)) throw { code: 'invalid_json' };
   const debugOn = !!store.user.debug;
-  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, photoGen: !!extra.photoGen, dbgId: debugOn ? dbg.id : null });
+  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, photoGen: !!extra.photoGen, photoIds: extra.photoIds || [], dbgId: debugOn ? dbg.id : null });
   dbg.after = snapshot(st);
   dbg.out = summarizeOut(out);
   dbg.raw = JSON.stringify(out).slice(0, 6000);
@@ -160,7 +160,7 @@ function summarizeOut(out) {
   };
 }
 
-function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen, dbgId }) {
+function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen, photoIds = [], dbgId }) {
   const now = Date.now();
   const leave = allowLeave && out.left_on_read === true;
   const all = store.msgs[c.id];
@@ -168,7 +168,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   const readAt = mode === 'proactive' ? now : Math.max(now, start + clamp(out.read_delay_seconds, 1, 90) * 1000);
 
   if (mode !== 'proactive') {
-    for (const m of all) if (m.role === 'user' && !m.readAt) { m.readAt = readAt; changed.push(m); }
+    for (const m of all) if (m.role === 'user' && !m.readAt && m.ts <= start) { m.readAt = readAt; changed.push(m); }
   }
   if (lastUser && mode !== 'proactive') {
     const emoji = str(out.reaction).slice(0, 4);
@@ -176,9 +176,12 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
       lastUser.reactions = [...(lastUser.reactions || []).filter((r) => r.by !== 'char'), { by: 'char', emoji, at: readAt }];
       if (!changed.includes(lastUser)) changed.push(lastUser);
     }
-    if (lastUser.type === 'photo' && !lastUser.photoDesc && out.user_photo_description) {
-      lastUser.photoDesc = str(out.user_photo_description);
-      if (!changed.includes(lastUser)) changed.push(lastUser);
+    // 佢真係睇到嗰（幾）張相先記描述，之後先至記得係咩相
+    const desc = str(out.user_photo_description);
+    for (const m of desc ? all : []) {
+      if (!photoIds.includes(m.id) || m.photoDesc) continue;
+      m.photoDesc = desc;
+      if (!changed.includes(m)) changed.push(m);
     }
   }
 
@@ -223,7 +226,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
 
   const mood = out.mood || {};
   st.mood = { label: str(mood.label) || st.mood.label, intensity: clamp(mood.intensity, 0, 10), cause: str(mood.cause), grievance: str(mood.grievance), updated: now };
-  st.affinity = clamp(st.affinity + clamp(out.affinity_delta, -3, 3), 0, 100);
+  st.affinity = clamp(st.affinity + capGain(st, 'aff', clamp(out.affinity_delta, -3, 3)), 0, 100);
   for (const mm of Array.isArray(out.new_memories) ? out.new_memories : []) {
     if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5), keywords: str(mm.keywords), follow_up_date: str(mm.follow_up_date) }, uid8);
   }
@@ -248,7 +251,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   if (leave) {
     // 已讀不回：隔一陣先返嚟講
     st.leftOnRead = { at: readAt, reason: str(out.left_on_read_reason), resolved: false };
-    st.pending = { mode: 'followup', dueAt: readAt + clamp(out.followup_minutes, 45, 480) * 60000 };
+    if (!st.pending) st.pending = { mode: 'followup', dueAt: readAt + clamp(out.followup_minutes, 45, 480) * 60000 };
   } else if (count && st.leftOnRead && !st.leftOnRead.resolved) st.leftOnRead.resolved = true;
 
   store.saveChar(c.id);
@@ -274,7 +277,7 @@ export async function lifeTick(store, charId) {
   if (busy?.ended) addMemory(st, { text: `我忙完「${busy.ended.title}」`, category: 'my_life', importance: 3 }, uid8);
   const busyText = st.busy ? `你呢排好忙：「${st.busy.title}」${st.busy.desc}（第 ${st.busy.day}/${st.busy.days} 日）→ 計劃同 overrides 要反映（夜晚都要做嘢）。` : busy?.ended ? `你今日終於忙完「${busy.ended.title}」，鬆咗一口氣。` : '';
   const prompt = `你係以下角色。真實時間過咗，你嘅生活繼續行。
-${personaBlock(c, { voice: false })}
+${personaBlock(c, { voice: false, stages: false })}
 
 今日係 ${hk.date}（星期${'日一二三四五六'[hk.dow]}）。上次更新：${st.life.lastTick ? new Date(st.life.lastTick).toISOString().slice(0, 10) : '開始'}。
 請生成：今日計劃、精力、2–3 件今日小事（可以涉及圈子嘅人）、會影響你得唔得閒嘅安排、每條故事線嘅推進（小步、合理；用戶俾過嘅建議要影響結果；張力高先可能完結）、如有完結就開一條新嘅（保持 3 條）、今日心情、一篇私人日記（第一身，80–160 字，有傾過就會提到用戶）。

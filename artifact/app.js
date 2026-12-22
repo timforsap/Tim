@@ -64,6 +64,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }).join('');
   }
 
+  function renderStatus() {
+    const el = $('#userStatus');
+    el.value = store.user.status;
+    $('#statusIcon').textContent = [...(el.selectedOptions[0]?.textContent || '😌')][0];
+    $('#myStatusBox').classList.toggle('on', store.user.status !== 'normal');
+  }
+
   function renderHead() {
     const c = CHAR_BY_ID[S.active];
     const v = charView(c);
@@ -310,6 +317,23 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     renderBanner();
   }
 
+  // 佢瞓咗嗰陣 send 相、之後閂咗 app：相唔喺記憶體，由儲存攞返
+  const MAX_PICS = 3;
+  async function reloadPhotos(id) {
+    const msgs = store.msgs[id];
+    const out = [];
+    for (let i = msgs.length - 1; i >= 0 && msgs[i].role === 'user' && out.length < MAX_PICS; i--) {
+      const m = msgs[i];
+      if (m.type !== 'photo' || m.photoDesc || !m.url) continue;
+      try {
+        const r = await fetch(m.url);
+        const blob = r.ok ? await r.blob() : null;
+        if (blob?.type.startsWith('image/')) out.unshift({ id: m.id, blob });
+      } catch (e) { console.warn('[reloadPhoto]', e); }
+    }
+    return out;
+  }
+
   async function process(id, { open = false } = {}) {
     if (S.busy.has(id) || store.personaStale[id]) return;
     const c = CHAR_BY_ID[id];
@@ -338,7 +362,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const pend = st.pending;
     st.pending = null;
     S.busy.add(id);
-    const images = S.images[id];
+    let pics = [];
     try {
       const photoCapped = store.photoCapReached();
       const photoGen = store.user.photoGen !== false && !photoCapped && (await photoGenStatus()).ok;
@@ -357,18 +381,24 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         store.saveMessages(id, [lm]);
       }
       const seed = special ? special.seed + occasionExtra(st, special) + bondExtra(st, special) : pend?.seed;
-      await generateReply(store, id, mode, images, { seed, photoGen, photoCapped });
+      if (mode !== 'proactive') {
+        // 即刻攞走：生成期間先 send 嘅相會排入下一次，唔會俾今次清走
+        pics = S.images[id] || [];
+        delete S.images[id];
+        if (!pics.length) pics = await reloadPhotos(id);
+      }
+      await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, photoGen, photoCapped });
       startPhotos(id);
       if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'bond') { markBondDone(st, special); store.saveChar(id); }
       else if (special?.sub) { markHumanDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'throwback') { st.occasions[special.key] = Date.now(); store.saveChar(id); }
       else if (special) { markSpecialDone(st, special); store.saveChar(id); }
-      delete S.images[id];
       S.error = null;
       S.retry = null;
       renderBanner();
     } catch (e) {
+      if (pics.length) S.images[id] = [...pics, ...(S.images[id] || [])].slice(-MAX_PICS);
       if (pend && !st.pending) st.pending = { ...pend, dueAt: Date.now() };
       handleError(e, id);
     } finally {
@@ -412,6 +442,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (S.quote) m.quoteId = S.quote.id;
     S.quote = null;
     $('#quotebar').hidden = true;
+    let pic = null;
     if (file) {
       const blob = await shrink(file);
       let up = null;
@@ -419,9 +450,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       m.type = 'photo';
       m.url = up?.url || URL.createObjectURL(blob);
       if (up) m.assetId = up.assetId;
-      S.images[id] = [blob];
+      pic = blob;
     }
     const msg = store.pushMessage(id, m);
+    if (pic) S.images[id] = [...(S.images[id] || []), { id: msg.id, blob: pic }].slice(-MAX_PICS);
     store.saveMessages(id, [msg]);
     const hint = detectStatusHint(msg.text, now);
     if (hint) st.userHint = hint; // 只有呢個角色知道
@@ -472,11 +504,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
   const closeSheet = () => ($('#sheet').hidden = true);
 
+  const tabsHTML = (T, on) => `<div class="tabs" role="tablist">${T.map(([k, l]) => `<button type="button" role="tab" aria-selected="${on === k}" data-tab="${k}" class="${on === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+
   function openAlbum(tab = 'photos') {
     const c = CHAR_BY_ID[S.active];
     const st = ensureTogether(store.chars[c.id]);
-    const T = [['photos', '相片'], ['byme', '你幫佢影'], ['us', '回憶'], ['life', '佢嘅生活']];
-    const tabs = `<div class="tabs">${T.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    const T = [['photos', '相片'], ['byme', '你幫佢影'], ['life', '佢嘅生活']];
+    const tabs = tabsHTML(T, tab);
     let body = '';
     const herPhotos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char' && !m.photo?.throwback);
     const monthOf = (m) => { const d = hkNow(m.deliverAt).date; return `${d.slice(0, 4)} 年 ${+d.slice(5, 7)} 月`; };
@@ -496,17 +530,6 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     } else if (tab === 'byme') {
       const mine = herPhotos.filter((m) => m.photo?.byUser);
       body = mine.length ? byMonth(mine) : '<div class="empty">約會嗰陣「你幫佢影」嘅相會喺度。約佢出街先啦。</div>';
-    } else if (tab === 'us') {
-      body += bondHTML(c, ensureBond(st));
-      const up = upcomingDate(st);
-      const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
-      body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
-      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
-      if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
-      ensureHuman(st);
-      if (st.capsule) body += `<h3>時間膠囊</h3><div class="card"><div class="t">${st.capsule.opened ? '💌 已經打開' : `🔒 ${esc(mdLabel(hkNow(st.capsule.openAt).date))} 先開得`}</div><div class="s">${esc(fmtDay(st.capsule.writtenAt))} 寫${st.capsule.opened ? '' : '，佢唔肯講寫咗咩'}</div></div>`;
-      if (TEACH[c.id] && st.lessons.length) body += `<h3>佢教過你嘅${esc(TEACH[c.id].replace(/（.*）/, ''))}</h3>${st.lessons.slice().reverse().map((l) => `<div class="card"><div class="t">${esc(l.word)}</div><div class="s">${esc(l.meaning)}${l.quizzed ? ' · 考過你' : ''}</div></div>`).join('')}`;
-      if (st.objects.length) body += `<h3>佢擺住嘅嘢</h3>${st.objects.slice().reverse().map((o) => `<div class="card"><div class="t">🎁 ${esc(o.name)}</div><div class="s">${esc(o.from)}</div></div>`).join('')}`;
     } else {
       const L = st.life;
       if (st.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(st.lowPoint.title)}</div><div class="s">第 ${st.lowPoint.day}/${st.lowPoint.days} 日</div></div>`;
@@ -524,7 +547,32 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }
     openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
-    if (tab === 'us') bindBond(c, st);
+  }
+
+  // ── ❤️ 關係：關係（階段、睇法、承諾、計劃）＋回憶（第一次、約會、地方…） ──
+  function openBond(tab = 'bond') {
+    const c = CHAR_BY_ID[S.active];
+    const st = ensureHuman(ensureTogether(store.chars[c.id]));
+    ensureBond(st);
+    const tabs = tabsHTML([['bond', '關係'], ['us', '回憶']], tab);
+    let body = '';
+    if (tab === 'bond') body = bondHTML(c, st);
+    else {
+      const ms = st.milestones.slice().reverse();
+      body += `<h3>我哋嘅第一次</h3>${ms.length ? `<div class="timeline">${ms.map((m) => `<div class="card"><div class="t">${esc(m.text)}</div><div class="s">${esc(mdLabel(m.date))}</div></div>`).join('')}</div>` : '<div class="empty">第一次 send 相、第一次傾到凌晨、第一次約會……佢都會記住。</div>'}`;
+      const up = upcomingDate(st);
+      const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
+      body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
+      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
+      if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
+      ensureHuman(st);
+      if (st.capsule) body += `<h3>時間膠囊</h3><div class="card"><div class="t">${st.capsule.opened ? '💌 已經打開' : `🔒 ${esc(mdLabel(hkNow(st.capsule.openAt).date))} 先開得`}</div><div class="s">${esc(fmtDay(st.capsule.writtenAt))} 寫${st.capsule.opened ? '' : '，佢唔肯講寫咗咩'}</div></div>`;
+      if (TEACH[c.id] && st.lessons.length) body += `<h3>佢教過你嘅${esc(TEACH[c.id].replace(/（.*）/, ''))}</h3>${st.lessons.slice().reverse().map((l) => `<div class="card"><div class="t">${esc(l.word)}</div><div class="s">${esc(l.meaning)}${l.quizzed ? ' · 考過你' : ''}</div></div>`).join('')}`;
+      if (st.objects.length) body += `<h3>佢擺住嘅嘢</h3>${st.objects.slice().reverse().map((o) => `<div class="card"><div class="t">🎁 ${esc(o.name)}</div><div class="s">${esc(o.from)}</div></div>`).join('')}`;
+    }
+    openSheet(`${st.settings.displayName} · 我哋`, tabs + body);
+    $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openBond(b.dataset.tab)));
+    if (tab === 'bond') bindBond(c, st);
   }
 
   // ── 角色換咗人：先備份，再清走舊數據 ──
@@ -603,7 +651,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     $('#sheetBody').querySelector('#dbgBack').onclick = () => openDebugList();
   }
 
-  // ── 關係（回憶 tab 頂） ──
+  // ── 關係 tab 內容 ──
   function bondHTML(c, st) {
     const b = st.bond;
     const s = STAGES[st.stage] || STAGES.new;
@@ -613,8 +661,6 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (!st.settings.realism) h += bar('信任', b.trust) + bar('親密', st.affinity) + bar('了解', b.know) + bar('依賴', b.rely);
     if (st.conflict) h += `<div class="s warn">😤 拗緊交：${esc(st.conflict.topic)}</div>`;
     h += '</div>';
-    const ms = st.milestones.slice().reverse();
-    h += `<h3>我哋嘅第一次</h3>${ms.length ? `<div class="timeline">${ms.map((m) => `<div class="card"><div class="t">${esc(m.text)}</div><div class="s">${esc(mdLabel(m.date))}</div></div>`).join('')}</div>` : '<div class="empty">第一次 send 相、第一次傾到凌晨、第一次約會……佢都會記住。</div>'}`;
     const th = st.theories.filter((t) => t.status !== 'wrong').slice().reverse();
     h += `<h3>佢眼中嘅你</h3>${th.length ? th.map((t) => `<div class="card theory" data-th="${t.id}"><div>${t.status === 'confirmed' ? '✓ ' : '🤔 '}${esc(t.text)}</div>${t.status === 'guess' ? '<div class="acts"><button type="button" data-res="confirmed">👍 啱</button><button type="button" data-res="wrong">👎 唔係</button></div>' : ''}</div>`).join('') : '<div class="empty">佢會慢慢對你有自己嘅睇法，會喺度出現。</div>'}`;
     const prs = st.userPromises.filter((p) => p.status === 'open');
@@ -641,19 +687,19 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     body.querySelectorAll('.theory [data-res]').forEach((b) => (b.onclick = () => {
       checkTheory(st, b.closest('.theory').dataset.th, b.dataset.res, { byUser: true });
       store.saveChar(id);
-      openAlbum('us');
+      openBond('bond');
     }));
     body.querySelectorAll('.promise [data-res]').forEach((b) => (b.onclick = () => {
       settleUserPromise(st, b.closest('.promise').dataset.pr, b.dataset.res, { byUser: true });
       store.saveChar(id);
-      openAlbum('us');
+      openBond('bond');
     }));
     const begin = (idea) => {
       const p = startProject(st, { ...idea, by: 'user' });
       if (!p) return;
       if (!st.pending) st.pending = { mode: 'proactive', dueAt: Date.now(), seed: `用戶啱啱喺 app 揀咗同你一齊「${p.title}」${p.total ? `（目標 ${p.total} ${p.unit}）` : ''}。用你性格回應（開心、寸、認真都得），傾吓點開始、幾時做；可以定個你哋嘅時間。已經開始咗，今次 bond.project 唔使填 start。` };
       store.saveChar(id);
-      openAlbum('us');
+      openBond('bond');
       process(id, {});
     };
     body.querySelectorAll('[data-idea]').forEach((b) => (b.onclick = () => {
@@ -757,36 +803,36 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     });
   }
 
-  function openSettings() {
+  function openSettings(tab = 'char') {
     const id = S.active;
     const c = CHAR_BY_ID[id];
     const st = store.chars[id];
     const s = st.settings;
     const u = store.user;
-    const html = `<h3>${esc(c.fullName)} · ${c.age} · ${esc(c.langLabel)}</h3>
+    const panel = (k, inner) => `<section data-panel="${k}" ${k === tab ? '' : 'hidden'}>${inner}</section>`;
+    const html = tabsHTML([['char', '呢個角色'], ['me', '我'], ['photo', '相片'], ['adv', '進階']], tab) + panel('char', `<h3>${esc(c.fullName)} · ${c.age} · ${esc(c.langLabel)}</h3>
       <div class="field"><label for="setName">顯示名</label><input type="text" id="setName" value="${esc(s.displayName)}"></div>
       <div class="field"><label for="setCall">佢點叫你（留空 = 佢自己決定）</label><input type="text" id="setCall" value="${esc(s.callUser)}"></div>
       <h3>性格底座（喺原本性格上微調）</h3>
       ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}" aria-label="${l}"><span>${s.traits[k]}</span></div>`).join('')}
       <label class="toggle"><span>真實模式<small>隱藏親密度同心情；快捷句預設收埋（撳 💬 開返）</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
       <label class="toggle"><span>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。開咗之後，💬 快捷句會有 💗 曖昧句俾你撳。（即時生效）</small></span><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></label>
-      <div class="toggle"><span>語音<small>claude.ai 版本暫時冇語音（文字＋相）</small></span><span class="s">—</span></div>
-      <h3>真實相片</h3>
-      <label class="toggle"><span>用 WaveSpeed 生成相<small>六個角色共用。每張大約 US$0.05–0.06（約 HK$0.35–0.46），由你嘅 WaveSpeed 帳戶扣。熄咗就只係顯示相片描述。</small></span><input type="checkbox" id="setPhotoGen" ${u.photoGen !== false ? 'checked' : ''}></label>
-      <p class="note" id="pgStatus">檢查緊連接器…</p>
-      <p class="note" id="pgStats"></p>
-      <div class="field"><label for="setCap">每日最多幾多張相（0 = 唔限）</label><input type="number" id="setCap" min="0" max="200" value="${Number(u.photoCap) || 0}"></div>
-      <h3>似真人</h3>
-      <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。六個角色共用。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
-      <div class="field"><label for="setConflict">嗌交<small style="display:block;opacity:.7">佢有自己諗法，間中會唔順住你；和好之後你哋信任會深咗。</small></label><select id="setConflict">${Object.entries(CONFLICT_MODES).map(([k, l]) => `<option value="${k}" ${(u.conflicts || 'mild') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>
-      <div id="refBox"></div>
-      <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
+      <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>`) + panel('me', `
       <h3>關於你（六個角色都知道）</h3>
       <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
       <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
       <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
       <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>
+      <h3>似真人（六個角色共用，即時生效）</h3>
+      <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
+      <div class="field"><label for="setConflict">嗌交<small style="display:block;opacity:.7">佢有自己諗法，間中會唔順住你；和好之後你哋信任會深咗。</small></label><select id="setConflict">${Object.entries(CONFLICT_MODES).map(([k, l]) => `<option value="${k}" ${(u.conflicts || 'mild') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>`) + panel('photo', `
+      <h3>真實相片</h3>
+      <label class="toggle"><span>用 WaveSpeed 生成相<small>六個角色共用。每張大約 US$0.05–0.06（約 HK$0.35–0.46），由你嘅 WaveSpeed 帳戶扣。熄咗就只係顯示相片描述。</small></span><input type="checkbox" id="setPhotoGen" ${u.photoGen !== false ? 'checked' : ''}></label>
+      <p class="note" id="pgStatus">檢查緊連接器…</p>
+      <p class="note" id="pgStats"></p>
+      <div class="field"><label for="setCap">每日最多幾多張相（0 = 唔限）</label><input type="number" id="setCap" min="0" max="200" value="${Number(u.photoCap) || 0}"></div>
+      <div id="refBox"></div>`) + panel('adv', `
       <h3>除錯</h3>
       <label class="toggle"><span>除錯模式<small>開咗之後，長按佢嘅泡泡會有「🔍 點解佢咁講」：睇到佢當時睇咗邊啲記憶、日誌、關係數字，同埋佢改咗啲咩。紀錄只存最近 15 次（每個角色）。</small></span><input type="checkbox" id="setDebug" ${u.debug ? 'checked' : ''}></label>
       <p class="note">${esc(budgetLabel(store.lastBudget[id]) || '上次回覆嘅提示大小：今次開 app 仲未有回覆。')}</p>
@@ -795,9 +841,15 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <p class="note">${u.lastBackupAt ? `上次備份：${esc(fmtDay(u.lastBackupAt))}` : '未備份過。'}每 30 日會提你一次。</p>
       <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON 檔）。匯入會取代而家嘅數據；server 版匯出嘅檔都可以喺度匯入。</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" id="exportBtn" type="button">⬇︎ 匯出</button><button class="btn ghost" id="importBtn" type="button">⬆︎ 匯入</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>
-      <p class="note" id="backupMsg"></p>`;
+      <p class="note" id="backupMsg"></p>`);
     openSheet(`${s.displayName} · 設定`, html);
     const body = $('#sheetBody');
+    // 轉 tab 只係收埋／顯示，未儲存嘅輸入唔會冇咗
+    body.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => {
+      body.querySelectorAll('[data-panel]').forEach((x) => (x.hidden = x.dataset.panel !== b.dataset.tab));
+      body.querySelectorAll('[data-tab]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
+      body.scrollTop = 0;
+    }));
     body.querySelector('#setSpicy').onchange = (e) => { s.spicy = e.target.checked; store.saveChar(id); renderChips(); };
     body.querySelector('#setMishaps').onchange = (e) => { u.mishaps = e.target.checked; store.saveUser(); };
     body.querySelector('#setConflict').onchange = (e) => { u.conflicts = e.target.value; store.saveUser(); };
@@ -842,7 +894,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       try {
         const n = await store.importAll(await f.text());
         say(`匯入咗 ${n} 個角色 ✓`);
-        $('#userStatus').value = store.user.status;
+        renderStatus();
         renderSwitcher();
         renderMessages(true);
         renderHead();
@@ -914,7 +966,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function bind() {
     $('#switcher').onclick = (e) => { const b = e.target.closest('.sw'); if (b && b.dataset.id !== S.active) switchTo(b.dataset.id); };
-    $('#userStatus').onchange = (e) => { store.user.status = e.target.value; store.user.statusSince = Date.now(); store.saveUser(); };
+    $('#userStatus').onchange = (e) => { store.user.status = e.target.value; store.user.statusSince = Date.now(); store.saveUser(); renderStatus(); };
     const input = $('#input');
     input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(120, input.scrollHeight) + 'px'; };
     input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('#composer').requestSubmit(); } };
@@ -990,6 +1042,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     };
     document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) menu.hidden = true; });
     $('#btnAlbum').onclick = () => openAlbum();
+    $('#btnBond').onclick = () => openBond();
     $('#btnMemory').onclick = () => openMemory();
     $('#btnSettings').onclick = () => openSettings();
     $('#sheetClose').onclick = closeSheet;
@@ -1004,14 +1057,14 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     await store.init();
     $('#loading').hidden = true;
     if (expireStatus(store.user)) store.saveUser();
-    $('#userStatus').value = store.user.status;
+    renderStatus();
     renderBanner();
     for (const c of CHARACTERS) startPhotos(c.id); // 接返上次未完成嘅相
     switchTo(CHAR_BY_ID[store.user.activeChar] ? store.user.activeChar : CHARACTERS[0].id);
     setInterval(tick, 400);
     setInterval(renderSwitcher, 5000);
     // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
-    setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); $('#userStatus').value = store.user.status; } if (!!backupDue() !== !!S.bkShown) renderBanner(); }, 60000);
+    setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); renderStatus(); } if (!!backupDue() !== !!S.bkShown) renderBanner(); }, 60000);
     setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || dateDue(c, store.chars[c.id]) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
   }
   main();
