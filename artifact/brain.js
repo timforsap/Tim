@@ -1,7 +1,7 @@
 // 瀏覽器版大腦：用 claude.ai 嘅 sample（你自己嘅 Claude 帳戶）即時生成回覆、每日生活、記憶摘要。
 import { CHAR_BY_ID } from './lib/characters.js';
 import { presence } from './lib/presence.js';
-import { retrieve, addMemory, searchArchive, markOutdated, markFollowed, shortId } from './lib/memory.js';
+import { retrieve, addMemory, markRecalled, searchArchive, markOutdated, markFollowed, shortId } from './lib/memory.js';
 import { fitPrompt, SOFT_BYTES, HARD_FALLBACK } from './lib/budget.js';
 import { personaBlock, dynamicBlock } from './lib/prompt.js';
 import { hkNow } from './lib/time.js';
@@ -64,7 +64,8 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   ${PLAY_FORMAT}
   "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
   "affinity_delta": -3 至 3,
-  "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "follow_up_date": "YYYY-MM-DD 或者空"}],
+  "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "cues": "講到咩應該諗起", "feeling": "當時感受或者空", "source": "said|guess|", "core": false, "replaces": "取代嘅舊記憶 #編號或者空", "follow_up_date": "YYYY-MM-DD 或者空"}],
+  "recalled_ids": ["今次你真係講起咗嘅記憶 #編號"],
   "outdated_memory_ids": ["已經唔再啱嘅舊記憶 #編號"],
   "followed_up_ids": ["今次跟進咗嘅記憶 #編號"],
   "thread_notes": [{"thread_title": "故事線名", "note": "新發展", "user_advice": "用戶俾嘅意見，冇就空"}],
@@ -103,7 +104,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   let used = null;
   const fit = fitPrompt((step) => {
     const msgs = all.slice(-step.window);
-    const memories = retrieve(st, msgs.slice(-12).map((m) => m.text || m.photoDesc || '').join(' '), step.memories);
+    const memories = retrieve(st, msgs.slice(-12).map((m) => m.text || m.photoDesc || '').join(' '), step.memories, { focus: msgs.filter((m) => m.role === 'user').slice(-2).map((m) => m.text || m.photoDesc || '').join(' ') });
     const archive = mode === 'proactive' ? [] : searchArchive(store.archiveFor(charId), msgs.filter((m) => m.role === 'user').slice(-2).map((m) => m.text || '').join(' '), { window: step.window });
     used = { msgs, memories, archive };
     return [
@@ -166,7 +167,7 @@ function summarizeOut(out) {
   return {
     left_on_read: !!out.left_on_read, reason: str(out.left_on_read_reason),
     affinity_delta: out.affinity_delta || 0, mood: out.mood || null,
-    new_memories: arr(out.new_memories).map((m) => `${str(m?.text)}（${str(m?.category)}｜${m?.importance || ''}${m?.follow_up_date ? `｜跟進 ${m.follow_up_date}` : ''}）`),
+    new_memories: arr(out.new_memories).map((m) => `${str(m?.text)}（${str(m?.category)}｜${m?.importance || ''}${m?.source === 'guess' ? '｜估' : ''}${m?.feeling ? `｜感受：${m.feeling}` : ''}${m?.cues ? `｜聯想：${m.cues}` : ''}${m?.replaces ? `｜取代 ${m.replaces}` : ''}${m?.follow_up_date ? `｜跟進 ${m.follow_up_date}` : ''}）`),
     outdated: arr(out.outdated_memory_ids).map(str), followed: arr(out.followed_up_ids).map(str),
     people: arr(out.people_updates).map((p) => `${str(p?.name)}${p?.relation ? `（${str(p.relation)}）` : ''}：${str(p?.note)}`),
     events: arr(out.event_updates).map((e) => `${str(e?.title)}｜${str(e?.status)}｜${str(e?.note)}`),
@@ -255,13 +256,14 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   st.mood = { label: str(mood.label) || st.mood.label, intensity: clamp(mood.intensity, 0, 10), cause: str(mood.cause), grievance: str(mood.grievance), updated: now };
   st.affinity = clamp(st.affinity + capGain(st, 'aff', clamp(out.affinity_delta, -3, 3)), 0, 100);
   for (const mm of Array.isArray(out.new_memories) ? out.new_memories : []) {
-    if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5), keywords: str(mm.keywords), follow_up_date: str(mm.follow_up_date) }, uid8);
+    if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5), keywords: str(mm.keywords), cues: str(mm.cues), feeling: str(mm.feeling), source: str(mm.source), core: mm.core === true, replaces: str(mm.replaces), follow_up_date: str(mm.follow_up_date) }, uid8);
   }
   for (const mm of applyDateOutput(st, out, store.user)) addMemory(st, mm, uid8);
   for (const mm of applyHumanOutput(st, out, store.user)) addMemory(st, mm, uid8);
   for (const mm of applyBondOutput(c, st, out, store.user, { msgs: all.slice(-80) })) addMemory(st, mm, uid8);
   applyPeopleUpdates(st, out.people_updates, hkNow().date);
   applyEventUpdates(st, out.event_updates, hkNow().date);
+  markRecalled(st, (Array.isArray(out.recalled_ids) ? out.recalled_ids : []).map(str));
   markOutdated(st, (Array.isArray(out.outdated_memory_ids) ? out.outdated_memory_ids : []).map(str));
   markFollowed(st, (Array.isArray(out.followed_up_ids) ? out.followed_up_ids : []).map(str));
   for (const n of Array.isArray(out.thread_notes) ? out.thread_notes : []) {
@@ -437,7 +439,8 @@ export async function maybeConsolidate(store, charId) {
 1. 將講緊同一件事、重複或者零碎嘅記憶合併做一句（例如三句講佢老闆嘅 → 一句）。合併後要保留所有具體細節（名、日子、地方、數字），唔好加新嘢。
 2. 標出已經唔再啱嘅（例如佢轉咗工、已經完成咗嘅承諾、搬咗屋之前嘅地址）。唔肯定就唔好標。
 3. 整理佢生活入面嘅人同進行中嘅事。
-冇嘢要改就俾空 list。唔好合併唔同事嘅記憶。
+冇嘢要改就俾空 list。唔好合併唔同事、唔同主角（佢／佢媽媽／同事）、或者前後唔同咗嘅記憶。
+4. 標咗 ◇ 嘅記憶未有聯想詞：喺 recall 逐條補 cues（例如「對花生敏感」→「沙嗲 零食 餐廳 醬」）；敏感、長期病、至親大事、生日、底線先 core = true。
 
 記憶（#編號 [類別｜重要性｜日子] 內容）：
 ${consolidationInput(st)}

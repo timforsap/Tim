@@ -10,7 +10,7 @@ import { budgetLabel } from './lib/budget.js';
 import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_IDEAS, PROJECT_KINDS, CONFLICT_MODES, startProject, checkTheory, settleUserPromise } from './lib/bond.js';
 import { duePlay, markPlayDone, applyChoice, cardOpen, ensurePlay, gameStart, endTogether, GAMES } from './lib/play.js';
 import { atLeast } from './lib/unlock.js';
-import { addMemory } from './lib/memory.js';
+import { addMemory, isCore } from './lib/memory.js';
 import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
@@ -826,12 +826,16 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   const SUM = { aboutUser: '關於佢（你）', us: '我哋之間', promises: '承諾同計劃', recentLife: '最近生活', myself: '我自己嘅事', photoMemories: '相片回憶' };
   const CAT = { user_fact: '關於你', preference: '喜好', event: '事件', promise: '承諾', us: '我哋', inside_joke: '笑話', my_life: '佢嘅事', fact: '事實' };
 
-  const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。佢每晚會寫一篇日誌（你問「琴日／上個禮拜／3月5號講過咩」佢翻得返），記住你生活入面嘅人同事，每個禮拜整理一次記憶（合併重複、標走過時；📌 唔會郁）。';
+  const MEM_NOTE = '所有訊息都會保存。每次回覆佢睇到最近 72 個泡泡、六格摘要、📌 置頂嘅記憶，同按相關性、重要性、新近度揀出嘅記憶（合共最多 48 條）；你提起舊嘢（例如「記唔記得上次……」）佢會翻查舊對話。佢會記低要跟進嘅日子（例如你面試嗰日），到時問你結果；過時嘅記憶會變灰、唔再用，你可以還原。🛡 係敏感、健康、重要日子呢類，每次都會帶住。你改變咗嘅嘢，佢會記得以前點；🤔 係佢自己估，唔會當事實。佢每晚會寫一篇日誌（你問「琴日／上個禮拜／3月5號講過咩」佢翻得返），記住你生活入面嘅人同事，每個禮拜整理一次記憶（合併重複、標走過時；📌 唔會郁）。';
 
   function memRowHTML(m) {
     const meta = `${CAT[m.category] || esc(m.category)} · ${'★'.repeat(m.importance)}${m.outdated ? ' · 已過時' : ''}`;
+    const more = (m.src === 'guess' && !m.outdated ? '<div class="s guess">🤔 佢估嘅，未證實 <button type="button" data-true>✓ 啱</button></div>' : '')
+      + (m.feel ? `<div class="s">💭 ${esc(m.feel)}</div>` : '')
+      + (m.hist?.length ? `<div class="s">↩︎ 以前：${m.hist.map((h) => `${esc(h.text)}（${esc(mdLabel(hkNow(h.at).date))}）`).join('；')}</div>` : '')
+      + (!m.outdated && !m.pinned && isCore(m) ? '<div class="s">🛡 一定記得 <button type="button" data-uncore>唔使</button></div>' : '');
     const due = m.due && !m.followed ? `<div class="due">⏰ ${esc(m.due)} 會問你</div>` : '';
-    return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}</div>${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
+    return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}${more}</div>${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
   }
 
   // ── 「唔似佢」 ──
@@ -911,7 +915,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   function openMemory(tab = 'mem') {
     const id = S.active;
     const st = store.chars[id];
-    const mems = [...st.memories].sort((a, b) => (b.updated || b.ts) - (a.updated || a.ts));
+    const top = (m) => (m.outdated ? 2 : m.pinned || isCore(m) ? 0 : 1); // 一定記得 → 其他 → 過時
+    const mems = [...st.memories].sort((a, b) => top(a) - top(b) || (b.updated || b.ts) - (a.updated || a.ts));
     const ppl = [...(st.people || [])].sort((a, b) => (a.lastMentioned < b.lastMentioned ? 1 : -1));
     const evs = (st.events || []).filter((e) => e.status !== 'done');
     const js = Object.values(store.journalsFor(id)).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14);
@@ -948,6 +953,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     body.querySelectorAll('.mem').forEach((row) => {
       const m = st.memories.find((x) => x.id === row.dataset.mid);
       row.querySelector('[data-save]').onclick = (e) => { m.text = row.querySelector('.mtext').textContent.trim().slice(0, 500); m.updated = Date.now(); store.saveChar(id); e.target.textContent = '✓'; };
+      row.querySelector('[data-true]')?.addEventListener('click', (e) => { m.src = 'said'; store.saveChar(id); e.target.closest('.s').remove(); });
+      row.querySelector('[data-uncore]')?.addEventListener('click', (e) => { m.core = false; store.saveChar(id); e.target.closest('.s').remove(); });
       row.querySelector('[data-pin]').onclick = (e) => {
         m.pinned = !m.pinned;
         if (m.pinned) m.outdated = false;
