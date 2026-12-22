@@ -228,3 +228,32 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
   .sw .avatar { width: 36px !important; height: 36px !important; }
   .sw .nm { max-width: 40px; }
 }
+
+/* 捲動：睇舊嘢時收起角色列（用 transform，訊息位置唔會跳） */
+#app { --toph: 0px; position: relative; overflow: hidden; }
+.top, .chathead, .banner { position: relative; z-index: 3; transition: transform .2s ease; }
+#app.compact .top, #app.compact .chathead, #app.compact .banner { transform: translateY(calc(-1 * var(--toph))); }
+#app .messages { margin-top: calc(-1 * var(--toph)); padding-top: calc(12px + var(--toph)); overflow-anchor: none; }
+.jumpwrap { position: relative; height: 0; z-index: 2; }
+.jump { position: absolute; right: 12px; bottom: 10px; display: flex; gap: 8px; }
+.jump button { min-width: 44px; height: 44px; padding: 0 14px; border-radius: 22px; background: var(--panel2); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.45); font-size: 14px; }
+.row.picked .bubble { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row.flash .bubble { animation: flash 2s ease; }
+@keyframes flash { 0%, 60% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { flex: 0 0 auto; }
+.hit { display: block; width: 100%; text-align: left; }
+.hit .hittext { display: block; }
+.hit mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: inherit; border-radius: 3px; }
+.field input[type=search] { width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; font: inherit; font-size: 16px; }
+
+/* 每人自己嘅對話背景：好淡，唔搶字 */
+#app[data-char] .messages { background: var(--wall, none), var(--bg); }
+#app[data-char=yau] { --wall: repeating-linear-gradient(92deg, rgba(181,131,90,.045) 0 2px, transparent 2px 17px), linear-gradient(180deg, rgba(181,131,90,.20), rgba(181,131,90,.07)); }
+#app[data-char=kaka] { --wall: radial-gradient(420px 320px at 88% 12%, rgba(120,214,190,.17), transparent), linear-gradient(180deg, rgba(63,143,122,.13), rgba(20,40,60,.22)); }
+#app[data-char=coco] { --wall: radial-gradient(380px 300px at 8% 18%, rgba(255,70,160,.20), transparent), radial-gradient(420px 340px at 96% 82%, rgba(130,80,255,.20), transparent); }
+#app[data-char=ning] { --wall: radial-gradient(460px 340px at 50% 104%, rgba(255,120,40,.20), transparent), linear-gradient(180deg, rgba(200,65,58,.14), rgba(200,65,58,.04)); }
+#app[data-char=hana] { --wall: radial-gradient(360px 300px at 85% 10%, rgba(244,170,192,.19), transparent), linear-gradient(180deg, rgba(212,138,160,.10), rgba(70,70,130,.18)); }
+#app[data-char=dahye] { --wall: radial-gradient(520px 260px at 50% -4%, rgba(120,200,255,.20), transparent), linear-gradient(180deg, rgba(47,111,179,.10), rgba(20,70,130,.26)); }
+@media (prefers-reduced-motion: reduce) { .top, .chathead, .banner { transition: none; } .row.flash .bubble { animation: none; box-shadow: 0 0 0 3px var(--accent); } }

@@ -75,12 +75,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const c = CHAR_BY_ID[S.active];
     const v = charView(c);
     document.documentElement.style.setProperty('--char', c.color);
+    $('#app').dataset.char = c.id;
     $('#headAvatar').innerHTML = avatarHTML(c, v.pres, 38);
     $('#headName').textContent = v.st.settings.displayName;
     const t = typingOf(c.id);
     const sub = $('#headSub');
     sub.className = t ? 'sub typing' : 'sub';
-    sub.textContent = t === 'photo' ? '揀緊相…' : t ? '輸入中…' : v.pres.status === 'online' ? '在線' : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
+    sub.textContent = t === 'photo' ? '揀緊相…' : t ? '輸入中…' : v.pres.status === 'online' ? (['夜晚', '週日', '週末', '屋企'].includes(v.pres.activity) ? '在線' : v.pres.activity || '在線') : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
     const m = $('#meters');
     m.hidden = v.st.settings.realism;
     if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc((STAGES[ensureBond(v.st).stage] || STAGES.new).label)} · ${esc(v.st.mood.label)}</div>`;
@@ -156,7 +157,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }
   }
 
-  function msgHTML(m, prev, byId) {
+  const isRead = (m) => !!(m.readAt && m.readAt <= Date.now());
+  // 同一分鐘連續幾句：淨係最尾嗰句顯示時間
+  const sameBeat = (m, next) => !!next && next.role === m.role && !m.fb && fmtTime(next.deliverAt) === fmtTime(m.deliverAt) && next.deliverAt - m.deliverAt < 60000 && isRead(m) === isRead(next);
+  function msgHTML(m, prev, byId, next) {
     const now = Date.now();
     const me = m.role === 'user';
     const gap = !prev || prev.role !== m.role || m.deliverAt - prev.deliverAt > 5 * 60000;
@@ -169,8 +173,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${esc(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${esc(m.text)}</div>`; }
     else inner += esc(m.text);
     const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
-    const read = m.readAt && m.readAt <= now;
-    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div></div>`;
+    const read = isRead(m);
+    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''} ${m.id === S.picked ? 'picked' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}${sameBeat(m, next) ? '' : `<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div>`}</div>`;
   }
 
   // 角色嘅相：生成咗就顯示相；生成緊／出唔到就顯示相片描述卡
@@ -205,6 +209,25 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }
   }
 
+  // ── 捲動：喺最底先跟住新訊息；睇緊舊嘢就停喺原位 ──
+  const distBottom = () => { const b = $('#messages'); return b.scrollHeight - b.scrollTop - b.clientHeight; };
+  function toBottom() { const b = $('#messages'); S.stick = true; S.fresh = 0; b.scrollTop = b.scrollHeight; onScroll(); }
+  function onScroll() {
+    const d = distBottom();
+    S.stick = d < 80;
+    if (S.stick) S.fresh = 0;
+    const app = $('#app');
+    // 碌上去睇舊嘢：收起角色列（兩個界線唔同，避免閃嚟閃去）
+    if (d > 260) app.classList.add('compact');
+    else if (d < 120) app.classList.remove('compact');
+    renderJump(d);
+  }
+  function renderJump(d = distBottom()) {
+    $('#jump').hidden = d < 200 && !S.fresh;
+    $('#jumpDown').textContent = S.fresh ? `↓ ${S.fresh} 句新訊息` : '↓';
+    $('#jumpDown').setAttribute('aria-label', S.fresh ? `${S.fresh} 句新訊息，去最底` : '去最底');
+  }
+
   function renderMessages(force) {
     const id = S.active;
     const list = visible(id);
@@ -213,24 +236,29 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const sig = `${id}|${list.length}|${t}|${list.filter((m) => m.readAt && m.readAt <= now).length}|${list.reduce((a, m) => a + (m.reactions?.filter((r) => !r.at || r.at <= now).length || 0), 0)}|${list.map((m) => (m.photoDesc ? 1 : 0) + (m.photo ? (m.photo.url ? 'u' : m.photo.status || '') : '')).join('')}`;
     if (!force && sig === S.sig) return false;
     const box = $('#messages');
-    const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
-    const grew = sig.split('|')[1] !== S.sig.split('|')[1] || sig.split('|')[2] !== S.sig.split('|')[2];
+    const stick = S.stick !== false;
+    const top = box.scrollTop;
+    const lastSeen = S.lastShown?.id === id ? S.lastShown.at : null;
+    if (!stick && lastSeen != null) S.fresh = (S.fresh || 0) + list.filter((m) => m.role === 'char' && m.deliverAt > lastSeen).length;
+    S.lastShown = { id, at: Math.max(0, ...list.map((m) => m.deliverAt)) };
     S.sig = sig;
     const byId = Object.fromEntries(store.msgs[id].map((m) => [m.id, m]));
     let html = store.firstChunk[id] > 0 ? '<button class="older" id="olderBtn" type="button">載入更早嘅訊息</button>' : '';
     let day = '';
     let prev = null;
-    for (const m of list) {
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
       const d = fmtDay(m.deliverAt);
       if (d !== day) { html += `<div class="day">${esc(d)}</div>`; day = d; prev = null; }
-      html += msgHTML(m, prev, byId);
+      html += msgHTML(m, prev, byId, list[i + 1]);
       prev = m;
     }
     if (t) html += `<div class="row her gap typingrow"><div class="bubble">${t === 'photo' ? '📷 揀緊相…' : '<span class="dots"><span></span><span></span><span></span></span>'}</div></div>`;
     box.innerHTML = html;
     const ob = $('#olderBtn');
-    if (ob) ob.onclick = async () => { const h = box.scrollHeight; await store.loadOlder(id); renderMessages(true); box.scrollTop = box.scrollHeight - h; };
-    if (force || near || grew) box.scrollTop = box.scrollHeight;
+    if (ob) ob.onclick = async () => { const h = box.scrollHeight; await store.loadOlder(id); S.stick = false; renderMessages(true); box.scrollTop = box.scrollHeight - h; };
+    box.scrollTop = stick ? box.scrollHeight : top;
+    renderJump();
     return true;
   }
 
@@ -459,7 +487,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (hint) st.userHint = hint; // 只有呢個角色知道
     schedulePending(c, st);
     store.saveChar(id);
+    S.stick = true;
+    S.fresh = 0;
     renderMessages(true);
+    onScroll();
     process(id, {});
   }
 
@@ -484,6 +515,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     S.active = id;
     S.quote = null;
     S.sig = '';
+    S.stick = true;
+    S.fresh = 0;
+    S.lastShown = null;
+    $('#app').classList.remove('compact');
     $('#quotebar').hidden = true;
     store.user.activeChar = id;
     store.saveUser();
@@ -747,28 +782,79 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     body.querySelectorAll('[data-reason]').forEach((b) => (b.onclick = () => { setFeedback(m, b.dataset.reason, body.querySelector('#fbNote').value); closeSheet(); }));
   }
 
-  function openMemory() {
+  // 分頁面板：全部畫晒，轉 tab 只係收埋／顯示，未儲存嘅輸入唔會冇咗
+  const panelsHTML = (tab, P) => tabsHTML(P.map(([k, l]) => [k, l]), tab) + P.map(([k, , inner]) => `<section data-panel="${k}" ${k === tab ? '' : 'hidden'}>${inner}</section>`).join('');
+  function bindPanels(body) {
+    body.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => {
+      body.querySelectorAll('[data-panel]').forEach((x) => (x.hidden = x.dataset.panel !== b.dataset.tab));
+      body.querySelectorAll('[data-tab]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
+      body.scrollTop = 0;
+      body.querySelector(`[data-panel="${b.dataset.tab}"] input[type=search]`)?.focus();
+    }));
+  }
+
+  // ── 搵舊對話 ──
+  function findMessages(id, q) {
+    const now = Date.now();
+    q = q.trim().toLowerCase();
+    if (!q) return [];
+    return store.archiveFor(id).filter((m) => m.deliverAt <= now && `${m.text || ''} ${m.photoDesc || ''}`.toLowerCase().includes(q)).reverse();
+  }
+  function renderFind(id, q) {
+    const out = $('#findOut');
+    const hits = findMessages(id, q);
+    const name = store.chars[id].settings.displayName;
+    const mark = (t) => {
+      const i = t.toLowerCase().indexOf(q.trim().toLowerCase());
+      if (i < 0) return esc(t.slice(0, 80));
+      const from = Math.max(0, i - 20);
+      const end = i + q.trim().length;
+      return `${from ? '…' : ''}${esc(t.slice(from, i))}<mark>${esc(t.slice(i, end))}</mark>${esc(t.slice(end, end + 50))}${t.length > end + 50 ? '…' : ''}`;
+    };
+    out.innerHTML = !q.trim() ? '' : !hits.length ? '<div class="empty">搵唔到。試吓短啲或者第二個講法。</div>'
+      : `<p class="note">${hits.length} 句${hits.length > 60 ? '，顯示最近 60 句' : ''}，撳一句跳返去。</p>` + hits.slice(0, 60).map((m) => `<button type="button" class="card hit" data-go="${m.id}"><span class="s">${m.role === 'user' ? '你' : esc(name)} · ${esc(fmtDay(m.deliverAt))} ${fmtTime(m.deliverAt)}</span><span class="hittext">${m.type === 'photo' ? '📷 ' : ''}${mark((m.text || '').toLowerCase().includes(q.trim().toLowerCase()) ? m.text : m.photoDesc || '')}</span></button>`).join('');
+    out.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => jumpTo(id, b.dataset.go)));
+  }
+  async function jumpTo(id, mid) {
+    // 太舊嘅未載入：逐份載返
+    while (!store.msgs[id].some((m) => m.id === mid) && store.firstChunk[id] > 0) if (!(await store.loadOlder(id))) break;
+    if (S.active !== id) return;
+    closeSheet();
+    S.stick = false;
+    renderMessages(true);
+    const row = $('#messages').querySelector(`.row[data-id="${CSS.escape(mid)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    row.classList.add('flash');
+    setTimeout(() => row.classList.remove('flash'), 2000);
+    onScroll();
+  }
+
+  function openMemory(tab = 'mem') {
     const id = S.active;
     const st = store.chars[id];
     const mems = [...st.memories].sort((a, b) => (b.updated || b.ts) - (a.updated || a.ts));
-    let html = '<h3>摘要（佢腦入面嘅六格）</h3>';
-    for (const [k, l] of Object.entries(SUM)) html += `<div class="field"><label for="sum-${k}">${l}</label><textarea id="sum-${k}" data-sum="${k}">${esc(st.summary[k])}</textarea></div>`;
-    html += `<button class="btn" id="saveSummary" type="button">儲存摘要</button>`;
     const ppl = [...(st.people || [])].sort((a, b) => (a.lastMentioned < b.lastMentioned ? 1 : -1));
     const evs = (st.events || []).filter((e) => e.status !== 'done');
-    html += `<h3>你生活入面嘅人（${ppl.length}）</h3>`;
-    html += ppl.length ? ppl.map((p, i) => `<div class="card person" data-pi="${esc(p.name)}"><b>${esc(p.name)}</b>${p.relation && p.relation !== p.name ? ` <span class="s">${esc(p.relation)}</span>` : ''}<div class="s">${esc(p.notes.slice(-3).map((n) => n.text).join('；') || '—')}</div><button type="button" class="mini" data-pdel>刪</button></div>`).join('') : '<div class="empty">你提起老闆、同事、屋企人，佢會記低。</div>';
-    if (evs.length) html += `<h3>你進行中嘅事</h3>` + evs.map((e) => `<div class="card"><b>${esc(e.title)}</b>${e.when ? ` <span class="s">${esc(e.when)}</span>` : ''}<div class="s">${esc(e.note || '')}</div></div>`).join('');
     const js = Object.values(store.journalsFor(id)).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14);
-    html += `<h3>佢嘅日誌（最近 ${js.length} 篇）</h3>`;
-    html += js.length ? js.map((j) => `<div class="card journal"><div class="s">${esc(j.date)}${j.mood ? ` · 你：${esc(j.mood)}` : ''}</div>${esc(j.text)}</div>`).join('') : '<div class="empty">每晚傾完，第二日佢會補寫一篇。</div>';
     const lastC = (st.consolidations || []).slice(-1)[0];
-    if (lastC) html += `<p class="note">上次整理記憶：${esc(lastC.date)}（合併 ${lastC.removed} → ${lastC.merged} 條，標走過時 ${lastC.outdated} 條）</p>`;
-    html += `<h3>記憶（${mems.length}）</h3>`;
-    html += mems.length ? mems.map(memRowHTML).join('') : '<div class="empty">仲未有記憶。</div>';
-    html += `<p class="note">${MEM_NOTE}</p>`;
+    const memHTML = (mems.length ? mems.map(memRowHTML).join('') : '<div class="empty">仲未有記憶。多啲同佢傾，佢會自己記低。</div>')
+      + (lastC ? `<p class="note">上次整理記憶：${esc(lastC.date)}（合併 ${lastC.removed} → ${lastC.merged} 條，標走過時 ${lastC.outdated} 條）</p>` : '') + `<p class="note">${MEM_NOTE}</p>`;
+    const pplHTML = '<h3>你生活入面嘅人</h3>'
+      + (ppl.length ? ppl.map((p) => `<div class="card person" data-pi="${esc(p.name)}"><b>${esc(p.name)}</b>${p.relation && p.relation !== p.name ? ` <span class="s">${esc(p.relation)}</span>` : ''}<div class="s">${esc(p.notes.slice(-3).map((n) => n.text).join('；') || '—')}</div><button type="button" class="mini" data-pdel>刪</button></div>`).join('') : '<div class="empty">你提起老闆、同事、屋企人，佢會記低。</div>')
+      + (evs.length ? '<h3>你進行中嘅事</h3>' + evs.map((e) => `<div class="card"><b>${esc(e.title)}</b>${e.when ? ` <span class="s">${esc(e.when)}</span>` : ''}<div class="s">${esc(e.note || '')}</div></div>`).join('') : '');
+    const jHTML = js.length ? js.map((j) => `<div class="card journal"><div class="s">${esc(j.date)}${j.mood ? ` · 你：${esc(j.mood)}` : ''}</div>${esc(j.text)}</div>`).join('') : '<div class="empty">每晚傾完，第二日佢會補寫一篇。</div>';
+    const sumHTML = '<p class="note">佢腦入面嘅六格，傾得多會自動更新，你都可以自己改。</p>'
+      + Object.entries(SUM).map(([k, l]) => `<div class="field"><label for="sum-${k}">${l}</label><textarea id="sum-${k}" data-sum="${k}">${esc(st.summary[k])}</textarea></div>`).join('')
+      + '<button class="btn" id="saveSummary" type="button">儲存摘要</button>';
+    const findHTML = '<div class="field"><label for="findText">搵你同佢講過嘅嘢</label><input type="search" id="findText" placeholder="例如：凍檸茶" autocomplete="off" enterkeyhint="search"></div><div id="findOut" aria-live="polite"></div>';
+    const html = panelsHTML(tab, [['mem', '記憶', memHTML], ['find', '🔍 搵對話', findHTML], ['ppl', '人物', pplHTML], ['jour', '日誌', jHTML], ['sum', '摘要', sumHTML]]);
     openSheet(`${st.settings.displayName} · 記憶`, html);
     const body = $('#sheetBody');
+    bindPanels(body);
+    let ft;
+    body.querySelector('#findText').oninput = (e) => { clearTimeout(ft); const q = e.target.value; ft = setTimeout(() => renderFind(id, q), 200); };
+    if (tab === 'find') body.querySelector('#findText').focus();
     body.querySelector('#saveSummary').onclick = (e) => {
       body.querySelectorAll('[data-sum]').forEach((t) => (st.summary[t.dataset.sum] = t.value.slice(0, 2000)));
       store.saveChar(id);
@@ -844,12 +930,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <p class="note" id="backupMsg"></p>`);
     openSheet(`${s.displayName} · 設定`, html);
     const body = $('#sheetBody');
-    // 轉 tab 只係收埋／顯示，未儲存嘅輸入唔會冇咗
-    body.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => {
-      body.querySelectorAll('[data-panel]').forEach((x) => (x.hidden = x.dataset.panel !== b.dataset.tab));
-      body.querySelectorAll('[data-tab]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
-      body.scrollTop = 0;
-    }));
+    bindPanels(body);
     body.querySelector('#setSpicy').onchange = (e) => { s.spicy = e.target.checked; store.saveChar(id); renderChips(); };
     body.querySelector('#setMishaps').onchange = (e) => { u.mishaps = e.target.checked; store.saveUser(); };
     body.querySelector('#setConflict').onchange = (e) => { u.conflicts = e.target.value; store.saveUser(); };
@@ -946,8 +1027,16 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // ── 事件 ──
-  function openMenu(row, x, y) {
+  function closeMenu() {
+    $('#msgMenu').hidden = true;
+    S.picked = null;
+    document.querySelector('.row.picked')?.classList.remove('picked');
+  }
+  function openMenu(row, x) {
     const menu = $('#msgMenu');
+    closeMenu();
+    S.picked = row.dataset.id;
+    row.classList.add('picked');
     menu.querySelector('.reacts').innerHTML = REACTS.map((e) => `<button type="button" data-react="${e}">${e}</button>`).join('');
     menu.dataset.id = row.dataset.id;
     const mm = store.msgs[S.active].find((x) => x.id === row.dataset.id);
@@ -961,7 +1050,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (isHerPhoto) pr.innerHTML = Object.entries(PHOTO_REACTIONS).map(([k, v]) => `<button type="button" data-preact="${k}">${v.label}</button>`).join('');
     menu.hidden = false;
     menu.style.left = Math.min(Math.max(8, x - menu.offsetWidth / 2), innerWidth - menu.offsetWidth - 8) + 'px';
-    menu.style.top = Math.min(Math.max(8, y - menu.offsetHeight - 10), innerHeight - menu.offsetHeight - 8) + 'px';
+    // 避開撳緊嗰句：上面夠位放上面，否則放下面；兩邊都唔夠（好長嘅泡泡）先貼邊
+    const r = row.querySelector('.bubble').getBoundingClientRect();
+    const h = menu.offsetHeight;
+    const y = r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8 + h <= innerHeight - 8 ? r.bottom + 8 : innerHeight - r.bottom > r.top ? innerHeight - h - 8 : 8;
+    menu.style.top = y + 'px';
   }
 
   function bind() {
@@ -999,7 +1092,19 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       }
     });
     $('#sheetBody').addEventListener('click', (e) => { const img = e.target.closest('.grid .photo img, .refnow img'); if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; } });
-    const menuFor = (e) => { const row = e.target.closest('.row[data-id]'); if (!row) return; e.preventDefault(); openMenu(row, e.clientX ?? e.touches?.[0]?.clientX ?? 100, e.clientY ?? e.touches?.[0]?.clientY ?? 100); };
+    const menuFor = (e) => { const row = e.target.closest('.row[data-id]'); if (!row) return; e.preventDefault(); openMenu(row, e.clientX ?? e.touches?.[0]?.clientX ?? 100); };
+    box.addEventListener('scroll', onScroll, { passive: true });
+    // 快捷句、鍵盤、相片令高度變：本身喺最底就繼續貼住最底
+    const keep = () => { if (S.stick !== false) box.scrollTop = box.scrollHeight; };
+    new ResizeObserver(keep).observe(box);
+    box.addEventListener('load', keep, true);
+    const top = document.querySelector('header.top');
+    new ResizeObserver(() => $('#app').style.setProperty('--toph', top.offsetHeight + 'px')).observe(top);
+    $('#jumpDown').onclick = toBottom;
+    // 角色列收起咗：撳佢個頭像或者名就彈返出嚟
+    for (const q of ['#headAvatar', '.chathead .who']) document.querySelector(q).addEventListener('click', () => $('#app').classList.remove('compact'));
+    $('#jumpFind').onclick = () => openMemory('find');
+    document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('#viewer').hidden) $('#viewer').hidden = true; else if (!menu.hidden) closeMenu(); else closeSheet(); });
     box.addEventListener('contextmenu', menuFor);
     box.addEventListener('dblclick', menuFor);
     let press;
@@ -1013,7 +1118,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const react = e.target.closest('[data-react]');
       const act = e.target.closest('[data-act]')?.dataset.act;
       const preact = e.target.closest('[data-preact]')?.dataset.preact;
-      menu.hidden = true;
+      closeMenu();
       if (!m) return;
       if (preact) {
         // 對佢張相有反應：記低佢鍾意咩相，再引用張相講出嚟
@@ -1040,7 +1145,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         else openFeedback(m);
       }
     };
-    document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) menu.hidden = true; });
+    document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) closeMenu(); });
     $('#btnAlbum').onclick = () => openAlbum();
     $('#btnBond').onclick = () => openBond();
     $('#btnMemory').onclick = () => openMemory();

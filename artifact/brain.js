@@ -187,7 +187,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
 
   let t = readAt;
   let count = 0;
-  for (const b of leave ? [] : out.bubbles.slice(0, maxBubbles(msgs, mode))) {
+  for (const b of leave ? [] : out.bubbles.slice(0, maxBubbles(msgs, mode, c))) {
     const text = str(b?.text).trim();
     let kind = ['text', 'photo', 'sticker'].includes(b?.kind) ? b.kind : 'text';
     const m = { role: 'char', type: 'text', text, reactions: [] };
