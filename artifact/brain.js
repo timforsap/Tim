@@ -89,7 +89,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   const userQuery = recentFull.filter((m) => m.role === 'user').slice(-3).map((m) => m.text || '').join(' ');
   const journals = relevantJournals(store.journalsFor(charId), userQuery, today);
   const bs = BOND_STAGES[st.stage] || BOND_STAGES.new;
-  const stageOverride = { label: bs.label, guide: '詳細睇下面「你哋嘅關係」' };
+  const stageOverride = { label: bs.label, rank: bs.rank, guide: '詳細睇下面「你哋嘅關係」' };
   const limits = await Promise.resolve(sample.limits?.()).catch(() => null);
   const hard = Math.max(64 * 1024, (limits?.maxPromptBytes || HARD_FALLBACK) - 12 * 1024);
   const soft = Math.min(SOFT_BYTES, hard);
