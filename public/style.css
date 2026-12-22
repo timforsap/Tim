@@ -257,3 +257,17 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 #app[data-char=hana] { --wall: radial-gradient(360px 300px at 85% 10%, rgba(244,170,192,.19), transparent), linear-gradient(180deg, rgba(212,138,160,.10), rgba(70,70,130,.18)); }
 #app[data-char=dahye] { --wall: radial-gradient(520px 260px at 50% -4%, rgba(120,200,255,.20), transparent), linear-gradient(180deg, rgba(47,111,179,.10), rgba(20,70,130,.26)); }
 @media (prefers-reduced-motion: reduce) { .top, .chathead, .banner { transition: none; } .row.flash .bubble { animation: none; box-shadow: 0 0 0 3px var(--accent); } }
+
+/* 選擇卡、章節 */
+.bubble.choice { width: min(300px, 78vw); padding: 12px; }
+.cardtag { font-size: 12px; opacity: .75; margin-bottom: 4px; }
+.cardq { font-weight: 600; margin-bottom: 10px; }
+.opts { display: grid; gap: 7px; }
+.opts button { font: inherit; font-size: 14.5px; text-align: left; min-height: 44px; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, .06); color: var(--text); cursor: pointer; }
+.opts button:disabled { cursor: default; opacity: .55; }
+.opts button.on, .opts button.right { opacity: 1; border-color: var(--accent); background: rgba(37, 211, 102, .16); }
+.opts button.wrong { opacity: 1; border-color: #e5786d; background: rgba(229, 120, 109, .14); }
+.cardfoot { font-size: 12px; opacity: .7; margin-top: 8px; }
+.steps { display: flex; gap: 5px; margin: 8px 0; }
+.steps i { flex: 1; height: 4px; border-radius: 2px; background: var(--line); }
+.steps i.on { background: var(--accent); }

@@ -64,6 +64,7 @@ function migrateChar(c, cur) {
   out.summary = { ...base.summary, ...cur.summary };
   out.life = { ...base.life, ...cur.life };
   out.persona = cur.persona || ''; // 唔好用新角色版本蓋過：要靠佢偵測換咗人
+  out.unlockFloor ??= out.affinity; // 轉用階段解鎖：已經開咗嘅照保留
   return out;
 }
 

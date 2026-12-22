@@ -10,6 +10,8 @@ import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from '
 import { humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, liveDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
+import { atLeast } from './lib/unlock.js';
+import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
 import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
 
 const WINDOW = 72;
@@ -38,6 +40,7 @@ function describe(m, name, byId) {
   else if (m.type === 'voice') body = `［語音：「${m.text}」］`;
   else if (m.type === 'sticker') body = `［貼圖 ${m.text}］`;
   else if (m.type === 'letter') body = `［時間膠囊信：${str(m.text).slice(0, 200)}］`;
+  else if (m.type === 'card') { const k = m.card || {}; const o = k.options?.find((x) => x.id === k.picked)?.label || k.own; body = `［等佢揀：${m.text}（${(k.options || []).map((x) => x.label).join('／')}）${o ? `→ 用戶揀咗「${o}」${k.answer ? (k.picked === k.answer ? '，啱' : '，錯') : ''}` : '→ 未揀'}］`; }
   else body = m.text;
   const r = m.reactions?.length ? ` ［reaction：${m.reactions.map((x) => (x.by === 'user' ? '用戶' : name) + x.emoji).join(' ')}］` : '';
   return `[${fmt(m.ts)}] ${who}：${q}${body}${r}`;
@@ -58,6 +61,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   ${TOGETHER}
   ${PEOPLE_FORMAT}
   ${BOND_FORMAT}
+  ${PLAY_FORMAT}
   "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
   "affinity_delta": -3 至 3,
   "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "follow_up_date": "YYYY-MM-DD 或者空"}],
@@ -90,6 +94,8 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   const journals = relevantJournals(store.journalsFor(charId), userQuery, today);
   const bs = BOND_STAGES[st.stage] || BOND_STAGES.new;
   const stageOverride = { label: bs.label, rank: bs.rank, guide: '詳細睇下面「你哋嘅關係」' };
+  const card = openCard(ensurePlay(st), all);
+  const usedNote = st.choiceNote;
   const limits = await Promise.resolve(sample.limits?.()).catch(() => null);
   const hard = Math.max(64 * 1024, (limits?.maxPromptBytes || HARD_FALLBACK) - 12 * 1024);
   const soft = Math.min(SOFT_BYTES, hard);
@@ -105,6 +111,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'persona', label: '性格', text: personaBlock(c, { voice: false, stages: false }) },
       { key: 'dynamic', label: '而家、今日、摘要、記憶', text: dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive, stageOverride }) },
       { key: 'bond', label: '關係', text: bondNotes(c, ensureBond(st), store.user, mode), cap: true },
+      { key: 'play', label: '章節、遊戲、拍拖', text: playNotes(c, st, card, mode) },
       { key: 'together', label: '約會同地方', text: togetherNotes(c, ensureTogether(st), store.user), cap: true },
       { key: 'human', label: '節日、忙碌、膠囊', text: humanNotes(c, ensureHuman(st), mode), cap: true },
       { key: 'people', label: '佢生活入面嘅人', text: peopleNotes(ensurePeople(st), userQuery, today), cap: true },
@@ -129,16 +136,25 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   store.lastPrompt[charId] = { id: dbg.id, text: fit.text };
 
   const start = Date.now();
-  const out = await sample.json(fit.text, { cache: false, modelTier: 'default', ...(images?.length ? { images } : {}) });
-  if (!out || typeof out !== 'object' || !Array.isArray(out.bubbles)) throw { code: 'invalid_json' };
+  const ask = async () => {
+    const o = await sample.json(fit.text, { cache: false, modelTier: 'default', ...(images?.length ? { images } : {}) });
+    if (!o || typeof o !== 'object' || !Array.isArray(o.bubbles)) throw { code: 'invalid_json' };
+    return o;
+  };
+  let out = await ask();
+  let newCard = buildCard(extra.ask, out.play?.ask);
+  if (extra.ask && !extra.ask.free && !newCard) { // 要出選擇卡但格式唔啱：再試一次
+    out = await ask();
+    newCard = buildCard(extra.ask, out.play?.ask);
+  }
   const debugOn = !!store.user.debug;
-  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, photoGen: !!extra.photoGen, photoIds: extra.photoIds || [], dbgId: debugOn ? dbg.id : null });
+  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, photoGen: !!extra.photoGen, photoIds: extra.photoIds || [], card, newCard, freeGame: !!extra.ask?.free, usedNote, dbgId: debugOn ? dbg.id : null });
   dbg.after = snapshot(st);
   dbg.out = summarizeOut(out);
   dbg.raw = JSON.stringify(out).slice(0, 6000);
   dbg.bubbles = count;
   if (debugOn) store.saveDebug(charId, dbg);
-  return count;
+  return { count, asked: !!newCard && count > 0, out };
 }
 
 const snapshot = (st) => ({ affinity: st.affinity, trust: st.bond?.trust, know: st.bond?.know, rely: st.bond?.rely, stage: st.stage, mood: st.mood?.label, conflict: st.conflict?.topic || '' });
@@ -154,13 +170,13 @@ function summarizeOut(out) {
     outdated: arr(out.outdated_memory_ids).map(str), followed: arr(out.followed_up_ids).map(str),
     people: arr(out.people_updates).map((p) => `${str(p?.name)}${p?.relation ? `（${str(p.relation)}）` : ''}：${str(p?.note)}`),
     events: arr(out.event_updates).map((e) => `${str(e?.title)}｜${str(e?.status)}｜${str(e?.note)}`),
-    bond: nonEmpty(out.bond), life_extras: nonEmpty(out.life_extras), date_plan: out.date_plan?.action && out.date_plan.action !== 'none' ? out.date_plan : null,
+    bond: nonEmpty(out.bond), play: nonEmpty(out.play), life_extras: nonEmpty(out.life_extras), date_plan: out.date_plan?.action && out.date_plan.action !== 'none' ? out.date_plan : null,
     threads: arr(out.thread_notes).map((t) => `${str(t?.thread_title)}：${str(t?.note)}`),
     inside_joke: str(out.inside_joke), secret: out.revealed_secret_index >= 0 ? out.revealed_secret_index : null,
   };
 }
 
-function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen, photoIds = [], dbgId }) {
+function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen, photoIds = [], card, newCard, freeGame, usedNote, dbgId }) {
   const now = Date.now();
   const leave = allowLeave && out.left_on_read === true;
   const all = store.msgs[c.id];
@@ -194,7 +210,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
     if (dbgId) m.dbg = dbgId;
     let typing;
     if (kind === 'photo') {
-      if (b.photo_flirty && st.affinity < c.photoStyle.flirtyMinAffinity) continue; // 未到門檻：封鎖
+      if (b.photo_flirty && !atLeast(st, c.photoStyle.flirtyMinAffinity)) continue; // 未到門檻：封鎖
       m.type = 'photo';
       m.photo = { scene: str(b.photo_scene), showsFace: !!b.photo_shows_face, flirty: !!b.photo_flirty };
       if (b.photo_by_user) m.photo.byUser = true;
@@ -224,6 +240,16 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
     count++;
   }
 
+  if (newCard && count) {
+    const at = t + 1200;
+    changed.push(store.pushMessage(c.id, { role: 'char', type: 'card', text: newCard.text, card: newCard.card, reactions: [], typingFrom: t + 400, typingKind: 'typing', deliverAt: at, ts: at, ...(mode === 'proactive' ? { proactive: true } : {}), ...(dbgId ? { dbg: dbgId } : {}) }));
+  }
+  if (freeGame && count) st.game = { free: true, at: now };
+  if (mode !== 'proactive' && st.choiceNote === usedNote) st.choiceNote = ''; // 生成期間先揀嘅留返下次
+  const played = applyPlayOutput(c, st, out, { card, lastUser, mode });
+  for (const mm of played.mem) addMemory(st, mm, uid8);
+  if (played.answered && !changed.includes(played.answered)) changed.push(played.answered);
+
   const mood = out.mood || {};
   st.mood = { label: str(mood.label) || st.mood.label, intensity: clamp(mood.intensity, 0, 10), cause: str(mood.cause), grievance: str(mood.grievance), updated: now };
   st.affinity = clamp(st.affinity + capGain(st, 'aff', clamp(out.affinity_delta, -3, 3)), 0, 100);
@@ -245,7 +271,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
     if (n.user_advice) th.userAdvice.push(str(n.user_advice));
   }
   const si = Number(out.revealed_secret_index);
-  if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && st.affinity >= c.inner.secrets[si].minAffinity) st.revealedSecrets.push(si);
+  if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && atLeast(st, c.inner.secrets[si].minAffinity)) st.revealedSecrets.push(si);
   if (out.inside_joke) st.insideJokes.push(str(out.inside_joke));
   if (mode === 'proactive') st.lastProactiveAt = now;
   if (leave) {
@@ -284,6 +310,7 @@ ${personaBlock(c, { voice: false, stages: false })}
 
 故事線：
 ${active.map((t) => `- 「${t.title}」進度 ${t.progress}/10 張力 ${t.tension}/10：${t.log.slice(-4).join(' → ')}${t.userAdvice.length ? `｜用戶建議：${t.userAdvice.slice(-3).join('；')}` : ''}`).join('\n')}
+${canonNotes(ensurePlay(st))}
 上次心情：${st.mood.label}（${st.mood.cause}）
 ${low ? `你嘅狀態：${low.text}\n` : ''}${busyText ? `${busyText}\n` : ''}${occ ? `${occ}\n` : ''}最近同用戶傾過（節錄）：
 ${recent || '（冇）'}

@@ -2,12 +2,15 @@
 import { CHARACTERS, CHAR_BY_ID } from './lib/characters.js';
 import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
-import { Store } from './store.js';
+import { Store, uid8 } from './store.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
 import { budgetLabel } from './lib/budget.js';
 import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_IDEAS, PROJECT_KINDS, CONFLICT_MODES, startProject, checkTheory, settleUserPromise } from './lib/bond.js';
+import { duePlay, markPlayDone, applyChoice, cardOpen, ensurePlay, gameStart, endTogether, GAMES } from './lib/play.js';
+import { atLeast } from './lib/unlock.js';
+import { addMemory } from './lib/memory.js';
 import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
@@ -101,7 +104,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (!S.chipsOpen) return;
     const spicy = st.settings.spicy;
     let html = (spicy ? pick(FLIRT_LINES, 4).map((x) => `<button type="button" class="flirt">💗 ${esc(x)}</button>`) : []).concat(pick(NORMAL_LINES, spicy ? 3 : 5).map((x) => `<button type="button">${esc(x)}</button>`)).join('');
-    html += `<button type="button" class="more" data-more="1">🔄</button>`;
+    html += `<button type="button" data-game="1">🎮 ${esc(GAMES[S.active].title)}</button><button type="button" class="more" data-more="1">🔄</button>`;
     if (!spicy) html += `<span class="chipnote">想有曖昧句：⚙️ 設定開「曖昧玩笑」</span>`;
     chips.innerHTML = html;
   }
@@ -171,10 +174,38 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
     else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
     else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${esc(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${esc(m.text)}</div>`; }
+    else if (m.type === 'card') { cls += ' choice'; inner += cardHTML(m); }
     else inner += esc(m.text);
     const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
     const read = isRead(m);
     return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''} ${m.id === S.picked ? 'picked' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}${sameBeat(m, next) ? '' : `<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div>`}</div>`;
+  }
+
+  // 選擇卡：撳一個，或者自己打字答
+  const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', confess: '💗' };
+  function cardHTML(m) {
+    const k = m.card || {};
+    const st = store.chars[S.active];
+    const open = cardOpen(st, m);
+    const end = k.kind === 'game' && k.picked;
+    const opts = (k.options || []).map((o) => {
+      const cls = end && o.id === k.answer ? 'right' : o.id === k.picked ? (end ? 'wrong' : 'on') : '';
+      return `<button type="button" data-pick="${o.id}" class="${cls}" ${open ? '' : 'disabled'}>${end && o.id === k.answer ? '✓ ' : cls === 'wrong' ? '✗ ' : ''}${esc(o.label)}</button>`;
+    }).join('');
+    const foot = k.own ? `你答：${esc(k.own)}` : open ? (k.kind === 'game' ? '' : '或者自己打字答佢') : k.picked ? '' : '過咗喇';
+    return `<div class="cardtag">${CARD_TAG[k.kind] || ''}</div><div class="cardq">${esc(m.text)}</div><div class="opts">${opts}</div>${foot ? `<div class="cardfoot">${foot}</div>` : ''}`;
+  }
+  function pickCard(mid, opt) {
+    const id = S.active;
+    if (store.personaStale[id]) return openPersonaSheet(id);
+    const st = store.chars[id];
+    const m = store.msgs[id].find((x) => x.id === mid);
+    const res = m && applyChoice(CHAR_BY_ID[id], st, m, opt);
+    if (!res) return;
+    for (const mm of res.mem) addMemory(st, mm, uid8);
+    st.choiceNote = res.note;
+    store.saveMessages(id, [m]);
+    send(res.label);
   }
 
   // 角色嘅相：生成咗就顯示相；生成緊／出唔到就顯示相片描述卡
@@ -322,7 +353,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (lastPro && (!lastUser || lastUser.ts < lastPro.ts) && now - lastPro.ts < 6 * 3600000) return null;
     const bond = dueBondSpecial(c, ensureBond(st), store.user, last?.deliverAt || 0, now);
     if (st.conflict) return bond; // 拗緊交：唔會扮冇事 send 節日、回顧之類
-    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || bond || dueHumanSpecial(c, ensureHuman(st), store.user, msgs.slice(-300), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
+    return dueSpecial(c, st, store.user, msgs.slice(-120), now) || bond || duePlay(c, st, store.user, now) || dueHumanSpecial(c, ensureHuman(st), store.user, msgs.slice(-300), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
   }
 
   // 約會：唔受「20 分鐘冇人講嘢」限制（約會期間佢會主動 send 現場相）
@@ -415,10 +446,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         delete S.images[id];
         if (!pics.length) pics = await reloadPhotos(id);
       }
-      await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, photoGen, photoCapped });
+      const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, photoGen, photoCapped, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
       startPhotos(id);
       if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
-      else if (special?.kind === 'bond') { markBondDone(st, special); store.saveChar(id); }
+      else if (special?.kind === 'play') {
+        if (res.count) for (const mm of markPlayDone(c, st, special, { asked: res.asked, out: res.out })) addMemory(st, mm, uid8);
+        store.saveChar(id);
+      } else if (special?.kind === 'bond') { markBondDone(st, special); store.saveChar(id); }
       else if (special?.sub) { markHumanDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'throwback') { st.occasions[special.key] = Date.now(); store.saveChar(id); }
       else if (special) { markSpecialDone(st, special); store.saveChar(id); }
@@ -578,7 +612,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const rits = ritualSummary(c, st, store.msgs[c.id].slice(-200));
       if (rits.length) body += `<h3>你哋嘅習慣</h3>${rits.map((r) => `<div class="card"><div class="t">${esc(r.title)} <span class="s">${esc(r.status)}${r.answered === false ? ' · 上次你冇回應' : ''}</span></div><div class="s">${esc(r.desc)}</div></div>`).join('')}`;
       if (st.insideJokes.length) body += `<h3>你哋嘅笑話</h3>${st.insideJokes.slice(-10).map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
-      body += `<h3>佢嘅日記</h3>${st.affinity >= 60 ? (L.diary.length ? L.diary.slice(-14).reverse().map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : '<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>'}`;
+      body += `<h3>佢嘅日記</h3>${atLeast(st, 60) ? (L.diary.length ? L.diary.slice(-14).reverse().map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : '<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>'}`;
     }
     openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
@@ -598,7 +632,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const up = upcomingDate(st);
       const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
       body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
-      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
+      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.choices?.length ? `<div class="s">你揀過：${esc(d.choices.join('、'))}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
       if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
       ensureHuman(st);
       if (st.capsule) body += `<h3>時間膠囊</h3><div class="card"><div class="t">${st.capsule.opened ? '💌 已經打開' : `🔒 ${esc(mdLabel(hkNow(st.capsule.openAt).date))} 先開得`}</div><div class="s">${esc(fmtDay(st.capsule.writtenAt))} 寫${st.capsule.opened ? '' : '，佢唔肯講寫咗咩'}</div></div>`;
@@ -671,12 +705,12 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     let html = `<div class="card"><div class="t">${esc(fmtDay(d.at))} ${esc(fmtTime(d.at))} · ${esc(d.mode)}</div><div class="s">${esc(budgetLabel(b))}</div></div>`;
     html += `<h3>提示入面每段</h3><div class="card dbgsec">${b.sections.map((x) => `<div><span>${esc(x.label)}</span><span>${kb(x.bytes)}${x.cut ? `（剪咗 ${x.cut} 字）` : ''}</span></div>`).join('')}</div>`;
     if (d.seed) html += `<h3>今次嘅話題種子</h3><div class="card">${esc(d.seed)}</div>`;
-    const changes = ['affinity:親密', 'trust:信任', 'know:了解', 'rely:依賴', 'stage:階段', 'mood:心情', 'conflict:拗緊交'].map((x) => delta(...x.split(':'))).join('');
+    const changes = ['affinity:親密', 'trust:信任', 'know:了解', 'rely:默契', 'stage:階段', 'mood:心情', 'conflict:拗緊交'].map((x) => delta(...x.split(':'))).join('');
     html += `<h3>關係同心情變化</h3><div class="card">${changes || '冇變'}</div>`;
     html += `<h3>佢睇咗嘅記憶（${d.memories.length}）</h3><div class="card dbgmem">${d.memories.map((m) => `<div>${m.pinned ? '📌 ' : ''}#${esc(m.id)} ${esc(m.text)}</div>`).join('') || '冇'}</div>`;
     html += `<div class="card"><div class="s">日誌：${d.journals.length ? esc(d.journals.join('、')) : '冇'} · 翻查舊對話：${d.archive} 段</div></div>`;
     html += list('佢記低嘅新記憶', o.new_memories) + list('標做過時', o.outdated) + list('跟進咗', o.followed) + list('人物表更新', o.people) + list('進行中嘅事', o.events) + list('故事線', o.threads);
-    html += kv('關係欄位', o.bond) + kv('生活欄位', o.life_extras) + kv('約會', o.date_plan);
+    html += kv('關係欄位', o.bond) + kv('章節／遊戲', o.play) + kv('生活欄位', o.life_extras) + kv('約會', o.date_plan);
     if (o.left_on_read) html += `<h3>已讀不回</h3><div class="card">${esc(o.reason || '')}</div>`;
     html += `<details><summary>原始回覆 JSON</summary><pre class="dbgpre">${esc(d.raw || '')}</pre></details>`;
     const lp = store.lastPrompt[c.id];
@@ -687,15 +721,48 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // ── 關係 tab 內容 ──
+  // 你撳想玩：佢即刻（或者醒咗、得閒）出題
+  function startGame() {
+    const id = S.active;
+    if (store.personaStale[id]) return openPersonaSheet(id);
+    const c = CHAR_BY_ID[id];
+    const st = ensurePlay(ensureBond(store.chars[id]));
+    const why = st.conflict ? '你哋拗緊交，佢而家冇心情玩。' : st.pending || S.busy.has(id) ? '佢仲有嘢未覆你，等陣先。' : presence(c, st).status === 'asleep' ? '佢瞓咗，醒咗先玩。' : '';
+    if (why) return openSheet('🎮 ' + GAMES[id].title, `<p class="note">${why}</p>`);
+    closeSheet();
+    st.pending = { mode: 'proactive', dueAt: Date.now(), ...gameStart(c, st) };
+    store.saveChar(id);
+    toBottom();
+    process(id, {});
+  }
+
+  function playHTML(c, st) {
+    ensurePlay(st);
+    let h = '';
+    const g = GAMES[c.id];
+    const n = st.gameStats;
+    if (st.stage === 'together') h += `<h3>我哋拍緊拖</h3><div class="card"><div class="t">💗 第 ${Math.floor((Date.now() - st.togetherAt) / 86400000) + 1} 日</div><div class="s">${esc(mdLabel(hkNow(st.togetherAt).date))} 開始</div><div class="acts"><button type="button" id="uncouple">做返朋友</button></div></div>`;
+    else if (st.friendOnly) h += `<div class="card"><div class="s">你講過想做好朋友，佢唔會再表白。</div><div class="acts"><button type="button" id="reopen">我改變主意</button></div></div>`;
+    else if (STAGES[st.stage]?.rank === 3) h += `<p class="note">${st.settings.spicy ? '再熟啲、一齊經歷多啲，佢可能會有嘢想同你講。你亦可以自己開口。' : '想有機會行前一步：⚙️ 設定開「曖昧玩笑」。唔開就一直做知己。'}</p>`;
+    const ch = st.chapter;
+    if (ch || st.chaptersDone.length) {
+      h += '<h3>佢人生嘅大事</h3>';
+      if (ch) h += `<div class="card"><div class="t">📖 ${esc(ch.title)}</div><div class="steps">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < ch.step ? 'on' : ''}"></i>`).join('')}</div><div class="s">${ch.step === 3 && !ch.choice ? '等緊你意見' : ch.choice ? `你同佢講：${esc(ch.choice.label)}` : '進行中，過幾日會有下文'}</div></div>`;
+      h += st.chaptersDone.slice().reverse().map((x) => `<div class="card"><div class="t">${esc(x.title)}</div><div class="s">${x.by === 'user' ? `你話：${esc(x.choice)}` : '佢自己決定'} → ${esc(x.outcome)}</div></div>`).join('');
+    } else if ((STAGES[st.stage]?.rank || 0) < 3) h += '<p class="note">去到知己，佢人生嘅大事會搵你商量，你嘅意見會真係改變佢。</p>';
+    h += `<h3>一齊玩</h3><div class="card"><div class="t">🎮 ${esc(g.title)}</div><div class="s">${esc(g.desc)}${n.win + n.lose ? ` · ${g.free ? `過關 ${n.win} 次，共 ${n.win + n.lose} 次` : `估中 ${n.win}／${n.win + n.lose}`}` : ''}</div><div class="acts"><button type="button" id="playGame">開始</button></div></div>`;
+    return h;
+  }
+
   function bondHTML(c, st) {
     const b = st.bond;
     const s = STAGES[st.stage] || STAGES.new;
     const days = Math.max(0, Math.floor((Date.now() - (st.metAt || Date.now())) / 86400000));
     const bar = (l, v) => `<div class="bondrow"><span>${l}</span><div class="bar"><i style="width:${v}%"></i></div></div>`;
     let h = `<h3>我哋嘅關係</h3><div class="card"><div class="t">${esc(s.label)} <span class="s">識咗 ${days} 日${st.nickname ? ` · 佢叫你「${esc(st.nickname)}」` : ''}</span></div>`;
-    if (!st.settings.realism) h += bar('信任', b.trust) + bar('親密', st.affinity) + bar('了解', b.know) + bar('依賴', b.rely);
+    if (!st.settings.realism) h += bar('信任', b.trust) + bar('親密', st.affinity) + bar('了解', b.know) + bar('默契', b.rely);
     if (st.conflict) h += `<div class="s warn">😤 拗緊交：${esc(st.conflict.topic)}</div>`;
-    h += '</div>';
+    h += '</div>' + playHTML(c, st);
     const th = st.theories.filter((t) => t.status !== 'wrong').slice().reverse();
     h += `<h3>佢眼中嘅你</h3>${th.length ? th.map((t) => `<div class="card theory" data-th="${t.id}"><div>${t.status === 'confirmed' ? '✓ ' : '🤔 '}${esc(t.text)}</div>${t.status === 'guess' ? '<div class="acts"><button type="button" data-res="confirmed">👍 啱</button><button type="button" data-res="wrong">👎 唔係</button></div>' : ''}</div>`).join('') : '<div class="empty">佢會慢慢對你有自己嘅睇法，會喺度出現。</div>'}`;
     const prs = st.userPromises.filter((p) => p.status === 'open');
@@ -719,6 +786,17 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   function bindBond(c, st) {
     const body = $('#sheetBody');
     const id = c.id;
+    body.querySelector('#playGame').onclick = startGame;
+    const un = body.querySelector('#uncouple');
+    if (un) un.onclick = () => {
+      if (!un.dataset.sure) { un.dataset.sure = '1'; un.textContent = '真係？再撳一次確定'; return; }
+      endTogether(st);
+      st.choiceNote = '佢啱啱決定同你做返朋友。你會唔開心，但尊重，唔好求佢、唔好令佢內疚。';
+      store.saveChar(id);
+      openBond('bond');
+    };
+    const re = body.querySelector('#reopen');
+    if (re) re.onclick = () => { st.friendOnly = false; st.confess = { askedAt: 0, retryAt: 0 }; store.saveChar(id); openBond('bond'); };
     body.querySelectorAll('.theory [data-res]').forEach((b) => (b.onclick = () => {
       checkTheory(st, b.closest('.theory').dataset.th, b.dataset.res, { byUser: true });
       store.saveChar(id);
@@ -1069,6 +1147,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.more) return renderChips();
+      if (b.dataset.game) return startGame();
       send(b.textContent.replace(/^💗 /, ''));
       renderChips();
     };
@@ -1079,6 +1158,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     box.addEventListener('click', (e) => {
       const img = e.target.closest('.photo img');
       if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; return; }
+      const pk = e.target.closest('[data-pick]');
+      if (pk) return pickCard(pk.closest('.row').dataset.id, pk.dataset.pick);
       const rb = e.target.closest('[data-regen]');
       if (rb) {
         const m = store.msgs[S.active].find((x) => x.id === rb.dataset.regen);
