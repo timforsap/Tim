@@ -143,7 +143,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   };
   let out = await ask();
   let newCard = buildCard(extra.ask, out.play?.ask);
-  if (extra.ask && !extra.ask.free && !newCard) { // 要出選擇卡但格式唔啱：再試一次
+  if (extra.ask && !extra.ask.free && !extra.ask.optional && !newCard) { // 要出選擇卡但格式唔啱：再試一次
     out = await ask();
     newCard = buildCard(extra.ask, out.play?.ask);
   }
@@ -244,6 +244,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
     const at = t + 1200;
     changed.push(store.pushMessage(c.id, { role: 'char', type: 'card', text: newCard.text, card: newCard.card, reactions: [], typingFrom: t + 400, typingKind: 'typing', deliverAt: at, ts: at, ...(mode === 'proactive' ? { proactive: true } : {}), ...(dbgId ? { dbg: dbgId } : {}) }));
   }
+  if ((freeGame || newCard?.card.kind === 'game') && count) st.gameAsked = [...st.gameAsked, str(out.play?.story || newCard?.text).slice(0, 60)].filter(Boolean).slice(-20);
   if (freeGame && count) st.game = { free: true, at: now };
   if (mode !== 'proactive' && st.choiceNote === usedNote) st.choiceNote = ''; // 生成期間先揀嘅留返下次
   const played = applyPlayOutput(c, st, out, { card, lastUser, mode });

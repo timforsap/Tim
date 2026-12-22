@@ -747,8 +747,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const ch = st.chapter;
     if (ch || st.chaptersDone.length) {
       h += '<h3>佢人生嘅大事</h3>';
-      if (ch) h += `<div class="card"><div class="t">📖 ${esc(ch.title)}</div><div class="steps">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < ch.step ? 'on' : ''}"></i>`).join('')}</div><div class="s">${ch.step === 3 && !ch.choice ? '等緊你意見' : ch.choice ? `你同佢講：${esc(ch.choice.label)}` : '進行中，過幾日會有下文'}</div></div>`;
-      h += st.chaptersDone.slice().reverse().map((x) => `<div class="card"><div class="t">${esc(x.title)}</div><div class="s">${x.by === 'user' ? `你話：${esc(x.choice)}` : '佢自己決定'} → ${esc(x.outcome)}</div></div>`).join('');
+      if (ch) h += `<div class="card"><div class="t">📖 ${esc(ch.title)}</div><div class="steps">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < ch.step ? 'on' : ''}"></i>`).join('')}</div><div class="s">${ch.waiting ? '等緊你意見' : ch.choices.length ? `你同佢講：${esc(ch.choices.map((x) => x.label).join('；'))}` : '進行中，過幾日會有下文'}</div></div>`;
+      h += st.chaptersDone.slice().reverse().map((x) => `<div class="card"><div class="t">${esc(x.title)}</div>${x.log?.length ? `<div class="s">${x.log.map(esc).join(' → ')}</div>` : ''}<div class="s">${x.by === 'user' ? `你話：${esc(x.choice)}` : '佢自己決定'} → ${esc(x.outcome)}</div></div>`).join('');
     } else if ((STAGES[st.stage]?.rank || 0) < 3) h += '<p class="note">去到知己，佢人生嘅大事會搵你商量，你嘅意見會真係改變佢。</p>';
     h += `<h3>一齊玩</h3><div class="card"><div class="t">🎮 ${esc(g.title)}</div><div class="s">${esc(g.desc)}${n.win + n.lose ? ` · ${g.free ? `過關 ${n.win} 次，共 ${n.win + n.lose} 次` : `估中 ${n.win}／${n.win + n.lose}`}` : ''}</div><div class="acts"><button type="button" id="playGame">開始</button></div></div>`;
     return h;
