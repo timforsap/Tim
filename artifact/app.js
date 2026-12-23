@@ -11,7 +11,8 @@ import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_ID
 import { duePlay, markPlayDone, applyChoice, cardOpen, ensurePlay, gameStart, endTogether, GAMES } from './lib/play.js';
 import { atLeast } from './lib/unlock.js';
 import { addMemory, isCore } from './lib/memory.js';
-import { dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
+import { dateIdeas, KIND_LABEL } from './lib/couple.js';
+import { liveDate, startDateNow, continueDate, DATE_STEPS, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
 {
@@ -293,8 +294,46 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     return true;
   }
 
+  // 約會進行中：唔使等時鐘，撳就行下一段
+  function renderDateBar() {
+    const st = store.chars[S.active];
+    const d = liveDate(ensureTogether(st));
+    const bar = $('#datebar');
+    bar.hidden = !d;
+    if (!d) return;
+    const n = d.stage || 0;
+    const last = store.msgs[S.active].at(-1);
+    const wait = d.push || S.busy.has(S.active) || !!st.pending || (last && last.deliverAt > Date.now());
+    const info = `💞 ${d.place} · ${n ? DATE_STEPS[Math.min(n, 4) - 1] : '就嚟見面'}`;
+    const label = wait && !(d.push && S.retry) ? '等佢…' : n >= 4 ? '🏠 返屋企' : '▶ 繼續約會';
+    if ($('#dateInfo').textContent !== info) $('#dateInfo').textContent = info;
+    if ($('#dateNext').textContent !== label) $('#dateNext').textContent = label;
+    $('#dateNext').disabled = label === '等佢…';
+  }
+  function dateBlock(c, st) {
+    if (store.personaStale[c.id]) return '佢仲未準備好。';
+    if (st.conflict) return '你哋拗緊交，傾返掂先啦。';
+    if (presence(c, st).status === 'asleep') return '佢瞓咗，醒咗先。';
+    if (st.pending || S.busy.has(c.id)) return '佢仲有嘢未覆你，等陣先。';
+    if ((STAGES[ensureBond(st).stage]?.rank || 0) < 1) return '你哋仲係啱識，傾熟啲先約得出。';
+    return '';
+  }
+  function goDate(x) {
+    const c = CHAR_BY_ID[S.active];
+    const st = ensureTogether(store.chars[c.id]);
+    const why = dateBlock(c, st);
+    if (why) return openSheet('出街', `<p class="note">${esc(why)}</p>`);
+    if (!startDateNow(st, x)) return;
+    store.saveChar(c.id);
+    closeSheet();
+    toBottom();
+    renderDateBar();
+    process(c.id, {});
+  }
+
   function tick() {
     if (!S.active) return;
+    renderDateBar();
     const changed = renderMessages(false);
     if (changed) {
       renderHead();
@@ -631,7 +670,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       body += `<h3>我哋嘅第一次</h3>${ms.length ? `<div class="timeline">${ms.map((m) => `<div class="card"><div class="t">${esc(m.text)}</div><div class="s">${esc(mdLabel(m.date))}</div></div>`).join('')}</div>` : '<div class="empty">第一次 send 相、第一次傾到凌晨、第一次約會……佢都會記住。</div>'}`;
       const up = upcomingDate(st);
       const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
-      body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div></div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
+      body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div>${liveDate(st) ? '<div class="s">約會緊</div>' : `<div class="acts"><button type="button" data-now="${esc(up.id)}">▶ 而家開始</button></div>`}</div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
+      if (!liveDate(st)) {
+        const ideas = st.stage === 'together' ? dateIdeas(c, st) : [];
+        body += `<h3>即刻出街</h3><p class="note">唔跟時鐘：行完一段，撳「繼續約會」先去下一段，中間可以慢慢傾。</p>${ideas.length ? `<div class="ideas">${ideas.map((x, i) => `<button type="button" data-di="${i}">${esc(KIND_LABEL[x.kind])}：${esc(x.label)}</button>`).join('')}</div>` : ''}<div class="field row"><input type="text" id="datePlace" maxlength="40" placeholder="去邊？例如：深水埗食糖水" aria-label="去邊"><button class="btn" type="button" id="dateGo">出發</button></div>`;
+      }
       body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.choices?.length ? `<div class="s">你揀過：${esc(d.choices.join('、'))}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
       if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
       ensureHuman(st);
@@ -642,6 +685,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     openSheet(`${st.settings.displayName} · 我哋`, tabs + body);
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openBond(b.dataset.tab)));
     if (tab === 'bond') bindBond(c, st);
+    else {
+      const body2 = $('#sheetBody');
+      body2.querySelectorAll('[data-now]').forEach((b) => (b.onclick = () => goDate({ id: b.dataset.now })));
+      body2.querySelectorAll('[data-di]').forEach((b) => (b.onclick = () => { const x = dateIdeas(c, st)[+b.dataset.di]; goDate({ place: x.place, activity: x.note, kind: x.kind }); }));
+      const go = body2.querySelector('#dateGo');
+      if (go) go.onclick = () => { const place = body2.querySelector('#datePlace').value.trim(); if (place) goDate({ place }); };
+    }
   }
 
   // ── 角色換咗人：先備份，再清走舊數據 ──
@@ -741,7 +791,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     let h = '';
     const g = GAMES[c.id];
     const n = st.gameStats;
-    if (st.stage === 'together') h += `<h3>我哋拍緊拖</h3><div class="card"><div class="t">💗 第 ${Math.floor((Date.now() - st.togetherAt) / 86400000) + 1} 日</div><div class="s">${esc(mdLabel(hkNow(st.togetherAt).date))} 開始</div><div class="acts"><button type="button" id="uncouple">做返朋友</button></div></div>`;
+    if (st.stage === 'together') h += `<h3>我哋拍緊拖</h3><div class="card"><div class="t">💗 第 ${Math.floor((Date.now() - st.togetherAt) / 86400000) + 1} 日</div><div class="s">${esc(mdLabel(hkNow(st.togetherAt).date))} 開始</div>${st.couple?.habits.length ? `<div class="s">你哋嘅習慣：${esc(st.couple.habits.map((x) => x.text).join('；'))}</div>` : ''}${st.couple?.left.length ? `<div class="s">佢留喺你度：${esc(st.couple.left.map((x) => x.text).join('、'))}</div>` : ''}<div class="acts"><button type="button" id="uncouple">做返朋友</button></div></div>`;
     else if (st.friendOnly) h += `<div class="card"><div class="s">你講過想做好朋友，佢唔會再表白。</div><div class="acts"><button type="button" id="reopen">我改變主意</button></div></div>`;
     else if (STAGES[st.stage]?.rank === 3) h += `<p class="note">${st.settings.spicy ? '再熟啲、一齊經歷多啲，佢可能會有嘢想同你講。你亦可以自己開口。' : '想有機會行前一步：⚙️ 設定開「曖昧玩笑」。唔開就一直做知己。'}</p>`;
     const ch = st.chapter;
@@ -1159,6 +1209,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       renderChips();
     };
     $('#chipBtn').onclick = () => { S.chipsOpen = !S.chipsOpen; renderChips(); };
+    $('#dateNext').onclick = () => {
+      const st = store.chars[S.active];
+      if (st.pending || S.busy.has(S.active) || !continueDate(st)) return;
+      store.saveChar(S.active);
+      renderDateBar();
+      process(S.active, {});
+    };
     $('#quoteCancel').onclick = () => { S.quote = null; $('#quotebar').hidden = true; };
 
     const box = $('#messages');

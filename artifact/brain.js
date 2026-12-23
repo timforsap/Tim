@@ -8,7 +8,7 @@ import { hkNow } from './lib/time.js';
 import { uid8 } from './store.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
-import { togetherNotes, applyDateOutput, liveDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
+import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
@@ -56,7 +56,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   "reaction": "對用戶最後一個訊息加嘅 emoji，大部分時候留空字串",
   "bubbles": [
     {"kind": "text|photo|sticker", "text": "訊息；photo 就係 caption；sticker 係一兩個 emoji",
-     "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false, "photo_by_user": false（只有約會時「用戶幫你影嘅相」先 true）}
+     "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false, "photo_couple": false（拍緊拖先可以）, "photo_by_user": false（只有約會時「用戶幫你影嘅相」先 true）}
   ],
   ${TOGETHER}
   ${PEOPLE_FORMAT}
@@ -215,7 +215,8 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
       m.type = 'photo';
       m.photo = { scene: str(b.photo_scene), showsFace: !!b.photo_shows_face, flirty: !!b.photo_flirty };
       if (b.photo_by_user) m.photo.byUser = true;
-      const ld = liveDate(st);
+      if (b.photo_couple && st.stage === 'together') Object.assign(m.photo, { couple: true, showsFace: false, byUser: false, flirty: false }); // 情侶相：兩個都唔見樣
+      const ld = outfitDate(st);
       if (ld && (m.photo.showsFace || m.photo.byUser)) m.photo.outfit = ld.outfit.chosen || ld.outfit.options[0] || '';
       m.photo.season = seasonOf(hkNow().date);
       if (st.hairNow && (m.photo.showsFace || m.photo.byUser)) m.photo.hair = st.hairNow;
