@@ -150,6 +150,13 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 
 .viewer { position: fixed; inset: 0; background: rgba(0,0,0,.9); z-index: 40; display: grid; place-items: center; }
 .viewer img { max-width: 94vw; max-height: 94vh; border-radius: 8px; }
+.viewer:has(.viewacts:not([hidden])) { grid-template-rows: minmax(0, 1fr) auto; }
+.viewer:has(.viewacts:not([hidden])) img { max-height: calc(100dvh - 110px); }
+.viewacts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 12px calc(18px + env(safe-area-inset-bottom)); }
+.viewacts[hidden] { display: none; }
+.viewacts button { min-height: 44px; padding: 8px 16px; border-radius: 22px; background: var(--panel2); color: var(--text); font-size: 15px; }
+.viewacts button.on { outline: 2px solid var(--char); }
+.photo img { -webkit-touch-callout: none; }
 .card.low { border-left: 3px solid #d9a066; }
 
 .fbmark { font-size: 11px; opacity: .8; margin-left: 4px; }

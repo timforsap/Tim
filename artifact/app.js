@@ -684,7 +684,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     let body = '';
     const herPhotos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char' && !m.photo?.throwback);
     const monthOf = (m) => { const d = hkNow(m.deliverAt).date; return `${d.slice(0, 4)} 年 ${+d.slice(5, 7)} 月`; };
-    const cell = (p) => `<div>${charPhotoHTML(p, { album: true })}<div class="cap">${esc(p.text)}</div><div class="when">${esc(fmtDay(p.deliverAt))}</div></div>`;
+    const cell = (p) => `<div data-pid="${p.id}">${charPhotoHTML(p, { album: true })}<div class="cap">${esc(p.text)}</div><div class="when">${esc(fmtDay(p.deliverAt))}</div></div>`;
     const byMonth = (list) => {
       const groups = [];
       for (const p of list.slice().reverse()) {
@@ -696,7 +696,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     };
     if (tab === 'photos') {
       body = herPhotos.length ? byMonth(herPhotos) : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
-      body += '<p class="note">長按佢張相可以話「好靚」「再影一張」「呢件衫正」，佢會記住你鍾意咩相。生成唔到嘅相以「相片描述」顯示。</p>';
+      body += '<p class="note">撳開張相，下面可以話「好靚」「再影一張」「呢件衫正」，佢會記住你鍾意咩相。生成唔到嘅相以「相片描述」顯示。</p>';
     } else if (tab === 'byme') {
       const mine = herPhotos.filter((m) => m.photo?.byUser);
       body = mine.length ? byMonth(mine) : '<div class="empty">約會嗰陣「你幫佢影」嘅相會喺度。約佢出街先啦。</div>';
@@ -1307,6 +1307,23 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     S.picked = null;
     document.querySelector('.row.picked')?.classList.remove('picked');
   }
+  // 大圖：佢嘅相下面直接有反應掣（對話同相簿一樣）
+  function openViewer(src, m = null) {
+    $('#viewerImg').src = src;
+    const her = m?.role === 'char' && m.type === 'photo';
+    $('#viewer').dataset.id = her ? m.id : '';
+    $('#viewerActs').hidden = !her;
+    $('#viewerActs').innerHTML = her ? Object.entries(PHOTO_REACTIONS).filter(([k]) => k !== 'outfit' || m.photo?.showsFace !== false).map(([k, v]) => `<button type="button" data-preact="${k}" class="${m.photo?.liked === k ? 'on' : ''}">${v.label}</button>`).join('') : '';
+    $('#viewer').hidden = false;
+  }
+  // 對佢張相有反應：記低佢鍾意咩相，再引用張相講出嚟
+  function reactPhoto(m, kind) {
+    addPhotoPref(store.chars[S.active], m, kind);
+    m.photo.liked = kind;
+    store.saveMessages(S.active, [m]);
+    S.quote = m;
+    send(PHOTO_REACTIONS[kind].text);
+  }
   function openMenu(row, x) {
     const menu = $('#msgMenu');
     closeMenu();
@@ -1363,7 +1380,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const box = $('#messages');
     box.addEventListener('click', (e) => {
       const img = e.target.closest('.photo img');
-      if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; return; }
+      if (img) return openViewer(img.src, store.msgs[S.active].find((x) => x.id === img.closest('.row')?.dataset.id));
       const pk = e.target.closest('[data-pick]');
       if (pk) return pickCard(pk.closest('.row').dataset.id, pk.dataset.pick);
       const rb = e.target.closest('[data-regen]');
@@ -1378,7 +1395,18 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         renderMessages(true);
       }
     });
-    $('#sheetBody').addEventListener('click', (e) => { const img = e.target.closest('.grid .photo img, .refnow img'); if (img) { $('#viewerImg').src = img.src; $('#viewer').hidden = false; } });
+    const sheetPhoto = (e) => {
+      const img = e.target.closest('.grid .photo img, .refnow img');
+      if (img) openViewer(img.src, store.msgs[S.active].find((x) => x.id === img.closest('[data-pid]')?.dataset.pid));
+      return !!img;
+    };
+    const sheet = $('#sheetBody');
+    let hold;
+    let held = false; // 長按放手嗰下唔好當撳咗大圖（會即刻閂返）
+    sheet.addEventListener('click', sheetPhoto);
+    sheet.addEventListener('contextmenu', (e) => { if (sheetPhoto(e)) e.preventDefault(); });
+    sheet.addEventListener('touchstart', (e) => { clearTimeout(hold); held = false; hold = setTimeout(() => { held = sheetPhoto(e); }, 450); }, { passive: true });
+    for (const ev of ['touchend', 'touchmove', 'touchcancel']) sheet.addEventListener(ev, () => { clearTimeout(hold); if (held && ev !== 'touchmove') { held = false; S.heldAt = performance.now(); } }, { passive: true });
     const menuFor = (e) => { const row = e.target.closest('.row[data-id]'); if (!row) return; e.preventDefault(); openMenu(row, e.clientX ?? e.touches?.[0]?.clientX ?? 100); };
     box.addEventListener('scroll', onScroll, { passive: true });
     // 快捷句、鍵盤、相片令高度變：本身喺最底就繼續貼住最底
@@ -1408,10 +1436,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       closeMenu();
       if (!m) return;
       if (preact) {
-        // 對佢張相有反應：記低佢鍾意咩相，再引用張相講出嚟
-        addPhotoPref(store.chars[S.active], m, preact);
-        S.quote = m;
-        send(PHOTO_REACTIONS[preact].text);
+        reactPhoto(m, preact);
         return;
       }
       if (react) {
@@ -1439,7 +1464,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     $('#btnSettings').onclick = () => openSettings();
     $('#sheetClose').onclick = closeSheet;
     $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') closeSheet(); }; // 唔好 return false：會取消 sheet 入面所有 checkbox 嘅 click
-    $('#viewer').onclick = () => ($('#viewer').hidden = true);
+    $('#viewer').onclick = (e) => {
+      if (performance.now() - (S.heldAt ?? -1e4) < 400) return;
+      const kind = e.target.closest('[data-preact]')?.dataset.preact;
+      const m = kind && store.msgs[S.active].find((x) => x.id === $('#viewer').dataset.id);
+      $('#viewer').hidden = true;
+      if (m) { closeSheet(); reactPhoto(m, kind); }
+    };
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { markSeen(); process(S.active, { open: true }); } });
   }
 
