@@ -11,6 +11,7 @@ import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, 
 import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
+import { nightNotes } from './lib/night.js';
 import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
 import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
@@ -119,6 +120,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'human', label: '節日、忙碌、膠囊', text: humanNotes(c, ensureHuman(st), mode), cap: true },
       { key: 'people', label: '佢生活入面嘅人', text: peopleNotes(ensurePeople(st), userQuery, today), cap: true },
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
+      { key: 'night', label: '半夜', text: mode === 'proactive' ? '' : nightNotes(st), cap: true },
       { key: 'news', label: '最新消息', text: newsNotes(st), cap: true },
       { key: 'photocap', label: '相片額度', text: extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '' },
       { key: 'chat', label: `對話（${msgs.length} 個泡泡）`, text: `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}` },
@@ -154,7 +156,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     newCard = buildCard(extra.ask, out.play?.ask);
   }
   const debugOn = !!store.user.debug;
-  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, photoGen: !!extra.photoGen, photoIds: extra.photoIds || [], card, newCard, freeGame: !!extra.ask?.free, usedNote, dbgId: debugOn ? dbg.id : null });
+  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, photoGen: !!extra.photoGen, photoIds: extra.photoIds || [], sentAt: extra.sentAt, card, newCard, freeGame: !!extra.ask?.free, usedNote, dbgId: debugOn ? dbg.id : null });
   dbg.after = snapshot(st);
   dbg.out = summarizeOut(out);
   dbg.raw = JSON.stringify(out).slice(0, 6000);
@@ -182,7 +184,7 @@ function summarizeOut(out) {
   };
 }
 
-function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen, photoIds = [], card, newCard, freeGame, usedNote, dbgId }) {
+function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen, photoIds = [], sentAt = 0, card, newCard, freeGame, usedNote, dbgId }) {
   const now = Date.now();
   const leave = allowLeave && out.left_on_read === true;
   const all = store.msgs[c.id];
@@ -207,7 +209,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
     }
   }
 
-  let t = readAt;
+  let t = sentAt && mode === 'proactive' ? sentAt : readAt; // 半夜嗰句：時間係嗰晚
   let count = 0;
   for (const b of leave ? [] : out.bubbles.slice(0, maxBubbles(msgs, mode, c))) {
     const text = str(b?.text).trim();

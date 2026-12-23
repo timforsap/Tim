@@ -3,6 +3,7 @@ import { CHARACTERS, CHAR_BY_ID } from './lib/characters.js';
 import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store, uid8 } from './store.js';
+import { nightDue, markNight, stayAwake } from './lib/night.js';
 import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
@@ -458,7 +459,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const ready = p.status !== 'asleep' && (st.pending.dueAt == null || st.pending.dueAt <= Date.now());
       if (ready) mode = st.pending.mode;
       else if (st.pending.dueAt) armTimer(id, st.pending.dueAt - Date.now());
-    } else if ((special = dateDue(c, st) || specialDue(c, st))) mode = 'proactive';
+    } else if ((special = dateDue(c, st) || nightDue(c, st, store.msgs[id], store.user) || specialDue(c, st))) mode = 'proactive';
     else if (open && proactiveDue(c, st)) mode = 'proactive';
     if (!mode) return;
 
@@ -492,10 +493,12 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       }
       const found = await lookNews(c, st, mode, !!(special || seed));
       if (found?.own) seed = `你啱啱睇到「${found.q}」嘅消息（見「啱啱睇到嘅真實消息」），忍唔住想同佢講。講你嘅反應，唔好淨係報料。`;
-      const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, photoGen, photoCapped, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
+      const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, sentAt: special?.kind === 'night' ? special.at : 0, photoGen: photoGen && special?.kind !== 'night', photoCapped, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
       if (found?.searched && found.facts.length && res.count) tagSources(id, found.facts);
       startPhotos(id);
-      if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
+      stayAwake(st);
+      if (special?.kind === 'night') { if (res.count) markNight(st, special); store.saveChar(id); }
+      else if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'play') {
         if (res.count) for (const mm of markPlayDone(c, st, special, { asked: res.asked, out: res.out })) addMemory(st, mm, uid8);
         store.saveChar(id);
@@ -1454,7 +1457,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     setInterval(renderSwitcher, 5000);
     // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
     setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); renderStatus(); } if (!!backupDue() !== !!S.bkShown) renderBanner(); }, 60000);
-    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || dateDue(c, store.chars[c.id]) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
+    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || dateDue(c, store.chars[c.id]) || nightDue(c, store.chars[c.id], store.msgs[c.id], store.user) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
   }
   main();
 }
