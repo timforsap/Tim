@@ -281,3 +281,11 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 .datebar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .datebar button { font: inherit; font-weight: 600; min-height: 40px; padding: 6px 14px; border: 0; border-radius: 999px; background: var(--accent); color: #0f1417; cursor: pointer; }
 .datebar button:disabled { opacity: .5; cursor: default; }
+
+/* 未 send 嘅相 */
+.draft { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); border-top: 1px solid var(--line); font-size: 13.5px; }
+.draft[hidden] { display: none; }
+.draft img { width: 56px; height: 56px; object-fit: cover; border-radius: 10px; }
+.draft span { flex: 1; }
+.draft small { display: block; color: var(--muted); }
+.draft button { min-width: 44px; min-height: 44px; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }

@@ -584,7 +584,18 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     });
   }
 
+  // 揀咗相：先預覽，等你寫 caption，撳 ➤ 先 send
+  function setDraft(file) {
+    if (S.draft) URL.revokeObjectURL(S.draft.url);
+    S.draft = file ? { file, url: URL.createObjectURL(file) } : null;
+    $('#draft').hidden = !file;
+    if (file) $('#draftImg').src = S.draft.url;
+    else $('#draftImg').removeAttribute('src');
+    $('#input').placeholder = file ? '呢張相係…' : '打字…';
+  }
+
   function switchTo(id) {
+    setDraft(null); // 唔好 send 錯俾第二個
     S.active = id;
     S.quote = null;
     S.sig = '';
@@ -1198,8 +1209,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const input = $('#input');
     input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(120, input.scrollHeight) + 'px'; };
     input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('#composer').requestSubmit(); } };
-    $('#composer').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); if (!t) return; input.value = ''; input.style.height = 'auto'; send(t); };
-    $('#fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; const cap = input.value.trim(); input.value = ''; send(cap, f); };
+    $('#composer').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); const f = S.draft?.file; if (!t && !f) return; input.value = ''; input.style.height = 'auto'; setDraft(null); send(t, f); };
+    $('#fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; setDraft(f); input.focus(); };
+    $('#draftCancel').onclick = () => setDraft(null);
     $('#chips').onclick = (e) => {
       const b = e.target.closest('button');
       if (!b) return;

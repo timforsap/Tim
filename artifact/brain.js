@@ -120,6 +120,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'photocap', label: '相片額度', text: extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '' },
       { key: 'chat', label: `對話（${msgs.length} 個泡泡）`, text: `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}` },
       { key: 'image', label: '相', text: !images?.length ? '' : images.length === 1 ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : `（用戶最新嗰 ${images.length} 張相依次附喺呢個訊息，你全部睇得到；user_photo_description 每張都寫埋。）` },
+      { key: 'caption', label: '相嘅說明', text: images?.length ? '用戶喺相隔籬寫嘅字，就係佢話你知張相係咩：以佢講嘅為準（邊個、邊度、點解影），你自己睇到嘅只係補充細節。user_photo_description 要包埋佢講嘅重點。佢冇寫，而你又唔肯定係咩，就用你性格自然咁問一句，唔好亂估當真。' : '' },
       { key: 'task', label: '任務', text: mode === 'proactive' ? '而家冇新訊息，輪到你主動 send。' : mode === 'followup' ? '你之前已讀未覆，而家返嚟講。' : '而家覆用戶。' },
       { key: 'format', label: '回覆格式', text: REPLY_FORMAT },
     ];
