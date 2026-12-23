@@ -186,7 +186,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // 選擇卡：撳一個，或者自己打字答
-  const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', past: '🎞️ 佢想問你', confess: '💗' };
+  const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', past: '🎞️ 佢想問你', line: '💬 佢認真問你', confess: '💗' };
   function cardHTML(m) {
     const k = m.card || {};
     const st = store.chars[S.active];
@@ -666,7 +666,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       body += `<h3>進行中嘅事</h3>${L.threads.filter((t) => t.status === 'active').map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="bar"><i style="width:${t.progress * 10}%"></i></div><div class="s">${esc(t.log[t.log.length - 1])}</div></div>`).join('')}`;
       if (L.resolved.length) body += `<h3>佢嘅人生時間線</h3><div class="timeline">${L.resolved.slice().reverse().map((t) => `<div class="card"><div class="t">${esc(t.title)} <span class="s">${esc(t.date)}</span></div><div class="s">${esc(t.outcome)}</div>${t.advice ? `<div class="s you">💬 你話過：${esc(t.advice)}</div>` : ''}</div>`).join('')}</div>`;
       if (st.busy) body = `<div class="card low"><div class="t">⏳ 佢呢排好忙：${esc(st.busy.title)}</div><div class="s">第 ${st.busy.day}/${st.busy.days} 日</div></div>` + body;
-      body += `<h3>佢嘅圈子</h3><div class="circle">${L.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
+      body += `<h3>佢嘅圈子</h3><div class="circle">${c.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div></div>`).join('')}</div>`;
       const secrets = st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean);
       if (secrets.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
       const rits = ritualSummary(c, st, store.msgs[c.id].slice(-200));
