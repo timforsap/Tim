@@ -163,16 +163,28 @@ export class Store {
     }
   }
 
-  // 清走一個角色嘅全部數據（對話、狀態、日誌、定妝照、除錯），重新開始
-  async resetChar(charId) {
+  // 清走一個角色嘅數據，重新開始。keep = true：保留設定（顯示名、性格底座、曖昧開關等）同定妝照
+  async resetChar(charId, { keep = false } = {}) {
     const c = CHARACTERS.find((x) => x.id === charId);
-    const mine = (k) => k === 'char.' + charId || k === 'ref.' + charId || k === 'debug.' + charId || k.startsWith(`msgs.${charId}.`) || k.startsWith(`journal.${charId}.`);
+    const mine = (k) => k === 'char.' + charId || (!keep && k === 'ref.' + charId) || k === 'debug.' + charId || k.startsWith(`msgs.${charId}.`) || k.startsWith(`journal.${charId}.`);
+    // 寫緊嘅等佢寫完先刪，唔係舊數據會補返落去
+    const running = [];
+    for (const [k, q] of [...this.queues]) if (mine(k)) { q.dirty = false; if (q.running) running.push(q.done); }
+    await Promise.all(running);
     for (const k of [...this.queues.keys()]) if (mine(k)) this.queues.delete(k);
     if (this.db) {
-      const snap = await this.col().get();
-      for (const d of snap.docs) if (mine(d.id)) await this.col().doc(d.id).delete();
+      const docs = (await this.col().get()).docs.filter((d) => mine(d.id)).map((d) => ({ id: d.id, data: clone(d.data()) }));
+      const gone = [];
+      try {
+        for (const d of docs) { gone.push(d); await this.col().doc(d.id).delete(); }
+      } catch (e) {
+        // 刪到一半失敗：放返晒，寧願冇清都唔好得返一半
+        for (const d of gone) await this.col().doc(d.id).set(d.data).catch((x) => console.error('[restore]', d.id, x));
+        throw e;
+      }
     }
-    delete this.refs[charId];
+    const settings = keep ? clone(this.chars[charId].settings) : null;
+    if (!keep) delete this.refs[charId];
     delete this.refCands[charId];
     delete this.journals[charId];
     delete this.debug[charId];
@@ -180,11 +192,12 @@ export class Store {
     delete this.lastPrompt[charId];
     delete this.personaStale[charId];
     this.archive[charId] = [];
-    this.startFresh(c, !!this.db);
+    this.startFresh(c, !!this.db, settings);
   }
 
-  startFresh(c, save = false) {
+  startFresh(c, save = false, settings = null) {
     const st = freshCharacter(c);
+    if (settings) st.settings = settings;
     const now = Date.now();
     this.chars[c.id] = st;
     this.msgs[c.id] = [];
@@ -235,7 +248,7 @@ export class Store {
       }
       q.running = false;
     };
-    return run();
+    return (q.done = run());
   }
 
   journalsFor(charId) {

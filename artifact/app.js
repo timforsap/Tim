@@ -26,7 +26,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   const TRAITS = [['clingy', '黐身度'], ['sass', '寸嘴度'], ['initiative', '主動度'], ['openness', '情緒外露']];
 
   const store = new Store();
-  const S = { active: null, quote: null, busy: new Set(), images: {}, timers: {}, sig: '', opened: new Set(), error: null, gen: new Set(), refBusy: new Set() };
+  const S = { active: null, quote: null, busy: new Set(), images: {}, timers: {}, sig: '', opened: new Set(), error: null, gen: new Set(), refBusy: new Set(), resetting: new Set() };
 
   // ── 狀態計算 ──
   const visible = (id) => {
@@ -436,7 +436,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   async function process(id, { open = false } = {}) {
-    if (S.busy.has(id) || store.personaStale[id]) return;
+    if (S.busy.has(id) || S.resetting.has(id) || store.personaStale[id]) return;
     const c = CHAR_BY_ID[id];
     const st = store.chars[id];
     const p = presence(c, st);
@@ -517,7 +517,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   const upkeepAt = {};
   const upkeepRun = {};
   function upkeep(id) {
-    if (store.personaStale[id]) return Promise.resolve();
+    if (store.personaStale[id] || S.resetting.has(id)) return Promise.resolve();
     if (upkeepRun[id]) return upkeepRun[id];
     const throttled = Date.now() - (upkeepAt[id] || 0) < 10 * 60000;
     upkeepRun[id] = (async () => {
@@ -539,6 +539,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   async function send(text, file, video = false) {
     const id = S.active;
     if (store.personaStale[id]) return openPersonaSheet(id);
+    if (S.resetting.has(id)) return;
     const c = CHAR_BY_ID[id];
     const st = store.chars[id];
     const now = Date.now();
@@ -745,6 +746,73 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         console.error(err);
         b.disabled = false;
         b.textContent = '清唔到，再試';
+      }
+    };
+  }
+
+  // ── 用戶自己揀重新開始一個角色：三重確認 ──
+  function openRestart(id, step = 1, backedUp = false) {
+    const st = store.chars[id];
+    const name = st.settings.displayName;
+    const PHRASE = '重新開始';
+    const all = store.archiveFor(id);
+    const days = Math.max(1, Math.floor((Date.now() - (st.metAt || Date.now())) / 864e5) + 1);
+    const cancel = '<button class="btn ghost" id="rsNo" type="button">唔清，返去</button>';
+    const pages = {
+      1: `<div class="card"><div class="t">會清走</div><div class="s">對話、記憶、關係同階段、約會、日誌、佢送過你嘅嘢、情節進度</div></div>
+        <div class="card"><div class="t">會保留</div><div class="s">佢本身嘅性格同背景、所有主線同小插曲（由頭再行過）、你較過嘅設定、定妝照</div></div>
+        <p class="note">其他五個角色完全唔會郁。如果你喺第二部機或者第二個分頁開住呢個 app，請先熄咗嗰邊。</p>
+        <h3>建議先備份</h3>
+        <p class="note">備份係六個角色一齊。將來匯入會取代晒六個人，唔可以淨係攞返佢一個。</p>
+        <button class="btn" id="rsBackup" type="button">⬇︎ 下載備份</button> <span class="note" id="rsMsg">${backedUp ? '已下載 ✓' : ''}</span>
+        <div class="rsact"><button class="btn danger" id="rsNext" type="button">我明白，繼續</button>${cancel}</div>`,
+      2: `<div class="card"><div class="t">你同 ${esc(name)} 識咗 ${days} 日</div><div class="s">${all.length} 個訊息、${st.memories.length} 條記憶、${(st.dates || []).filter((d) => d.status === 'done').length} 次約會。清咗之後，佢會完全唔記得你。</div></div>
+        ${backedUp ? '' : '<p class="note">⚠️ 你今次未備份，清咗就攞唔返。</p>'}
+        <div class="rsact"><button class="btn danger" id="rsNext" type="button">係，我仍然要清</button>${cancel}</div>`,
+      3: `<p class="note">最後一步：打「${PHRASE}」四個字先撳得。呢步之後冇得反悔。</p>
+        <div class="field"><label for="rsText">打「${PHRASE}」</label><input type="text" id="rsText" autocomplete="off"></div>
+        <div class="rsact"><button class="btn danger" id="rsGo" type="button" disabled>永久清走，同 ${esc(name)} 重新開始</button>${cancel}</div><p class="note" id="rsMsg"></p>`,
+    };
+    openSheet(`重新開始 ${name}（${step}/3）`, pages[step]);
+    const body = $('#sheetBody');
+    const q = (s) => body.querySelector(s);
+    q('#rsNo').onclick = () => openSettings('char');
+    if (step < 3) q('#rsNext').onclick = () => openRestart(id, step + 1, backedUp);
+    if (step === 1) q('#rsBackup').onclick = async () => { const r = await doBackup(); backedUp ||= r.ok; if (q('#rsMsg')) q('#rsMsg').textContent = r.msg; };
+    if (step < 3) return;
+    const typed = () => ['重新開始', '重新开始'].includes(q('#rsText').value.trim());
+    q('#rsText').oninput = () => { q('#rsGo').disabled = !typed(); };
+    q('#rsGo').onclick = async () => {
+      if (!typed() || S.resetting.has(id)) return;
+      const go = q('#rsGo');
+      const msg = q('#rsMsg');
+      const no = q('#rsNo');
+      go.disabled = no.disabled = q('#rsText').disabled = true;
+      S.resetting.add(id); // 唔再開新嘅回覆、日誌
+      clearTimeout(S.timers[id]);
+      try {
+        // 佢寫緊回覆／日誌就等佢寫完，唔係舊嘢會寫入新嘅開始
+        msg.textContent = '等佢手頭上嘅嘢完咗先…';
+        const until = Date.now() + 120000;
+        while (S.busy.has(id) || upkeepRun[id]) {
+          if (Date.now() > until) throw new Error('佢仲未覆完，遲啲再試');
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        msg.textContent = '清緊…';
+        await store.resetChar(id, { keep: true });
+        delete S.images[id];
+        delete upkeepAt[id];
+        S.error = S.retry = null;
+        S.resetting.delete(id);
+        if (S.active === id) $('#input').value = '';
+        closeSheet();
+        renderBanner();
+        switchTo(id);
+      } catch (err) {
+        console.warn('[restart]', err);
+        S.resetting.delete(id);
+        go.disabled = no.disabled = q('#rsText').disabled = false;
+        msg.textContent = `清唔到，你啲嘢仲喺度：${err?.message || err?.code || err}`;
       }
     };
   }
@@ -1062,7 +1130,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}" aria-label="${l}"><span>${s.traits[k]}</span></div>`).join('')}
       <label class="toggle"><span>真實模式<small>隱藏親密度同心情；快捷句預設收埋（撳 💬 開返）</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
       <label class="toggle"><span>曖昧玩笑<small>佢會撩你、講雙關同意有所指嘅說話（唔會露骨）。要熟到某個程度先會主動；佢心情差、病咗唔會。開咗之後，💬 快捷句會有 💗 曖昧句俾你撳。（即時生效）</small></span><input type="checkbox" id="setSpicy" ${s.spicy ? 'checked' : ''}></label>
-      <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>`) + panel('me', `
+      <div style="margin-top:14px"><button class="btn" id="saveChar" type="button">儲存</button></div>
+      <h3>重新開始</h3>
+      <p class="note">淨係清走你同 ${esc(s.displayName)} 嘅對話、記憶、關係同日誌，由啱識重新嚟過。其他角色唔受影響。撳咗仲會問你三次先清。</p>
+      <button class="btn danger" id="restartChar" type="button">重新開始呢個角色…</button>`) + panel('me', `
       <h3>關於你（六個角色都知道）</h3>
       <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
       <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
@@ -1106,6 +1177,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (r.ok) renderRefBox(id, body.querySelector('#refBox'));
     });
     body.querySelectorAll('[data-trait]').forEach((r) => (r.oninput = () => (r.nextElementSibling.textContent = r.value)));
+    $('#sheetBody').querySelector('#restartChar').onclick = () => openRestart(id);
     body.querySelector('#saveChar').onclick = (e) => {
       const name = body.querySelector('#setName').value.trim();
       if (name) s.displayName = name.slice(0, 20);
