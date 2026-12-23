@@ -3,6 +3,7 @@ import { CHARACTERS, CHAR_BY_ID } from './lib/characters.js';
 import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store, uid8 } from './store.js';
+import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
@@ -181,8 +182,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     else if (m.type === 'card') { cls += ' choice'; inner += cardHTML(m); }
     else inner += esc(m.text);
     const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
+    const src = (m.src || []).filter((x) => /^https?:\/\//.test(x.url)).map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.site)}</a>`).join(' · ');
     const read = isRead(m);
-    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''} ${m.id === S.picked ? 'picked' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}${sameBeat(m, next) ? '' : `<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div>`}</div>`;
+    return `<div class="row ${me ? 'me' : 'her'} ${gap ? 'gap' : ''} ${m.id === S.picked ? 'picked' : ''}" data-id="${m.id}"><div class="${cls}">${inner}</div>${reacts ? `<div class="reactions">${reacts}</div>` : ''}${src ? `<div class="src">🔎 ${src}</div>` : ''}${sameBeat(m, next) ? '' : `<div class="meta">${fmtTime(m.deliverAt)}${me ? ` <span class="ticks ${read ? 'read' : ''}">${read ? '✓✓' : '✓'}</span>` : ''}${m.fb ? '<span class="fbmark" title="你標咗唔似佢">👎</span>' : ''}</div>`}</div>`;
   }
 
   // 選擇卡：撳一個，或者自己打字答
@@ -481,14 +483,17 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         const lm = store.pushMessage(id, { role: 'char', type: 'letter', text: st.capsule.text, letterAt: st.capsule.writtenAt, typingFrom: t, typingKind: 'typing', deliverAt: t + 5000, ts: t + 5000, proactive: true, reactions: [] });
         store.saveMessages(id, [lm]);
       }
-      const seed = special ? special.seed + occasionExtra(st, special) + bondExtra(st, special) : pend?.seed;
+      let seed = special ? special.seed + occasionExtra(st, special) + bondExtra(st, special) : pend?.seed;
       if (mode !== 'proactive') {
         // 即刻攞走：生成期間先 send 嘅相會排入下一次，唔會俾今次清走
         pics = S.images[id] || [];
         delete S.images[id];
         if (!pics.length) pics = await reloadPhotos(id);
       }
+      const found = await lookNews(c, st, mode, !!(special || seed));
+      if (found?.own) seed = `你啱啱睇到「${found.q}」嘅消息（見「啱啱睇到嘅真實消息」），忍唔住想同佢講。講你嘅反應，唔好淨係報料。`;
       const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, photoGen, photoCapped, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
+      if (found?.searched && found.facts.length && res.count) tagSources(id, found.facts);
       startPhotos(id);
       if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'play') {
@@ -514,6 +519,38 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // 背景記憶維護（每個角色一條隊）：六格摘要 → 補寫日誌 → 每週整理
+  // 上網查最新消息：同對話分開問，只送公開題目
+  async function lookNews(c, st, mode, busySeed) {
+    const u = store.user;
+    if (u.webNews === false) return null;
+    const own = mode === 'proactive' && !busySeed && !st.conflict && !st.lowPoint && Math.random() < 0.4 ? ownTopic(c, st, u) : null;
+    const mine = [];
+    if (mode !== 'proactive') for (const m of store.msgs[c.id].slice().reverse()) { if (m.role !== 'user') break; if (m.type === 'text' && m.text) mine.unshift(m.text); }
+    const text = mine.join(' ');
+    if (!own && !text) return null;
+    try {
+      const sample = await getSample();
+      const lim = await Promise.resolve(sample.limits?.()).catch(() => null);
+      if (!lim?.webSearch) return null;
+      const r = await lookup({ user: u, text, q: own?.q || '', ask: (p, o) => sample.json(p, o) });
+      if (!r) return null;
+      store.saveUser();
+      if (own) { st.newsOwnAt = Date.now(); if (!r.facts.length) return null; }
+      st.news = { q: r.q, at: Date.now(), facts: r.facts };
+      return { ...r, own: !!own };
+    } catch (e) { console.warn('[news]', e); return null; }
+  }
+  // 喺今次最後一個文字泡泡下面放返來源
+  function tagSources(id, facts) {
+    const list = store.msgs[id];
+    for (let i = list.length - 1; i >= 0 && list[i].role === 'char'; i--) {
+      if (list[i].type !== 'text') continue;
+      list[i].src = [...new Map(facts.map((f) => [f.site, { url: f.url, site: f.site }])).values()].slice(0, 3);
+      store.saveMessages(id, [list[i]]);
+      return;
+    }
+  }
+
   const upkeepAt = {};
   const upkeepRun = {};
   function upkeep(id) {
@@ -1142,7 +1179,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <h3>似真人（六個角色共用，即時生效）</h3>
       <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
       <div class="field"><label for="setConflict">嗌交<small style="display:block;opacity:.7">佢有自己諗法，間中會唔順住你；和好之後你哋信任會深咗。</small></label><select id="setConflict">${Object.entries(CONFLICT_MODES).map(([k, l]) => `<option value="${k}" ${(u.conflicts || 'mild') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>`) + panel('photo', `
+      <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>
+      <h3>最新消息</h3>
+      <label class="toggle"><span>上網查賽果同新聞<small>你問起先查，佢哋間中亦會睇自己隊波。只會搜尋公開題目（例如「利物浦最近賽果」），唔會送出你嘅名、對話或者記憶。查嗰次會慢啲、用多啲 Claude 用量；每日最多 ${DAILY_CAP} 次，今日用咗 ${newsCount(u)} 次。</small></span><input type="checkbox" id="setNews" ${u.webNews !== false ? 'checked' : ''}></label>`) + panel('photo', `
       <h3>真實相片</h3>
       <label class="toggle"><span>用 WaveSpeed 生成相<small>六個角色共用。每張大約 US$0.05–0.06（約 HK$0.35–0.46），由你嘅 WaveSpeed 帳戶扣。熄咗就只係顯示相片描述。</small></span><input type="checkbox" id="setPhotoGen" ${u.photoGen !== false ? 'checked' : ''}></label>
       <p class="note" id="pgStatus">檢查緊連接器…</p>
@@ -1162,6 +1201,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const body = $('#sheetBody');
     bindPanels(body);
     body.querySelector('#setSpicy').onchange = (e) => { s.spicy = e.target.checked; store.saveChar(id); renderChips(); };
+    body.querySelector('#setNews').onchange = (e) => { u.webNews = e.target.checked; store.saveUser(); };
     body.querySelector('#setMishaps').onchange = (e) => { u.mishaps = e.target.checked; store.saveUser(); };
     body.querySelector('#setConflict').onchange = (e) => { u.conflicts = e.target.value; store.saveUser(); };
     body.querySelector('#setFuzzy').onchange = (e) => { u.fuzzyMemory = e.target.checked; store.saveUser(); };

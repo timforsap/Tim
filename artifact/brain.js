@@ -11,6 +11,7 @@ import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, 
 import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
+import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
 import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
 
@@ -21,7 +22,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 
 const WORLD = `天氣、假期：呢個版本冇即時來源 → 唔好講任何實際溫度、天氣數字或者假期日期，最多講感覺。
-足球、賽馬、股市：冇即時來源 → 永遠唔好作比分、賠率、賽果、股價或者指數數字；可以講感受同習慣，但要 hedge。唔好俾貼士，唔好鼓勵賭錢或者追數。`;
+球賽、賽馬、股市、娛樂新聞：除咗「啱啱睇到嘅真實消息」段落寫明嘅，其他一律冇來源 → 永遠唔好作比分、賠率、賽果、股價或者指數數字；可以講感受同習慣，但要 hedge。唔好俾貼士，唔好鼓勵賭錢或者追數。`;
 
 let samplePromise = null;
 export function getSample() {
@@ -118,6 +119,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'human', label: '節日、忙碌、膠囊', text: humanNotes(c, ensureHuman(st), mode), cap: true },
       { key: 'people', label: '佢生活入面嘅人', text: peopleNotes(ensurePeople(st), userQuery, today), cap: true },
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
+      { key: 'news', label: '最新消息', text: newsNotes(st), cap: true },
       { key: 'photocap', label: '相片額度', text: extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '' },
       { key: 'chat', label: `對話（${msgs.length} 個泡泡）`, text: `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}` },
       { key: 'image', label: '相', text: !images?.length ? '' : images.length === 1 ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : `（用戶最新嗰 ${images.length} 張相依次附喺呢個訊息，你全部睇得到；user_photo_description 每張都寫埋。）` },
