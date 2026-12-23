@@ -12,6 +12,7 @@ import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureToge
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
 import { nightNotes } from './lib/night.js';
+import { pastCue } from './lib/past.js';
 import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
 import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
@@ -116,6 +117,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'dynamic', label: '而家、今日、摘要、記憶', text: dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive, stageOverride }) },
       { key: 'bond', label: '關係', text: bondNotes(c, ensureBond(st), store.user, mode), cap: true },
       { key: 'play', label: '章節、遊戲、拍拖', text: playNotes(c, st, card, mode) },
+      { key: 'pastcue', label: '以前嘅事', text: mode === 'proactive' ? '' : pastCue(c, st, msgs) },
       { key: 'together', label: '約會同地方', text: togetherNotes(c, ensureTogether(st), store.user), cap: true },
       { key: 'human', label: '節日、忙碌、膠囊', text: humanNotes(c, ensureHuman(st), mode), cap: true },
       { key: 'people', label: '佢生活入面嘅人', text: peopleNotes(ensurePeople(st), userQuery, today), cap: true },
