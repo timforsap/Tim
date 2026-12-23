@@ -105,6 +105,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (!S.chipsOpen) return;
     const spicy = st.settings.spicy;
     let html = (spicy ? pick(FLIRT_LINES, 4).map((x) => `<button type="button" class="flirt">💗 ${esc(x)}</button>`) : []).concat(pick(NORMAL_LINES, spicy ? 3 : 5).map((x) => `<button type="button">${esc(x)}</button>`)).join('');
+    html = '<button type="button" data-video="1">🎬 send 條片</button>' + html;
     html += `<button type="button" data-game="1">🎮 ${esc(GAMES[S.active].title)}</button><button type="button" class="more" data-more="1">🔄</button>`;
     if (!spicy) html += `<span class="chipnote">想有曖昧句：⚙️ 設定開「曖昧玩笑」</span>`;
     chips.innerHTML = html;
@@ -169,10 +170,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const me = m.role === 'user';
     const gap = !prev || prev.role !== m.role || m.deliverAt - prev.deliverAt > 5 * 60000;
     const quoted = m.quoteId ? byId[m.quoteId] : null;
-    let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : quoted.text)}</div>` : '';
+    let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : (quoted.type === 'video' ? '🎬 ' : '') + quoted.text)}</div>` : '';
     let cls = 'bubble';
     if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${esc(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
     else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
+    else if (m.type === 'video') inner += `<div class="clip" aria-label="影片">▶</div><div class="caption">${esc(m.text)}</div>`;
     else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
     else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${esc(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${esc(m.text)}</div>`; }
     else if (m.type === 'card') { cls += ' choice'; inner += cardHTML(m); }
@@ -533,7 +535,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // ── 送出 ──
-  async function send(text, file) {
+  async function send(text, file, video = false) {
     const id = S.active;
     if (store.personaStale[id]) return openPersonaSheet(id);
     const c = CHAR_BY_ID[id];
@@ -543,6 +545,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (S.quote) m.quoteId = S.quote.id;
     S.quote = null;
     $('#quotebar').hidden = true;
+    // 打「🎬 …」都得
+    const clip = !file && m.text.match(/^🎬\s*(\S[\s\S]*)$/u);
+    if (!file && (video || clip)) { m.type = 'video'; if (clip) m.text = clip[1]; }
     let pic = null;
     if (file) {
       const blob = await shrink(file);
@@ -585,13 +590,17 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // 揀咗相：先預覽，等你寫 caption，撳 ➤ 先 send
-  function setDraft(file) {
-    if (S.draft) URL.revokeObjectURL(S.draft.url);
-    S.draft = file ? { file, url: URL.createObjectURL(file) } : null;
-    $('#draft').hidden = !file;
+  // video：冇真片，用文字寫片入面影到咩，佢當睇咗
+  function setDraft(file, video = false) {
+    if (S.draft?.url) URL.revokeObjectURL(S.draft.url);
+    S.draft = file ? { file, url: URL.createObjectURL(file) } : video ? { video } : null;
+    $('#draft').hidden = !S.draft;
+    $('#draftImg').hidden = !file;
+    $('#draftVid').hidden = !video;
+    $('#draftNote').innerHTML = video ? '寫條片影到咩，佢會當睇咗<small>唔使真係有片</small>' : '打句字講吓張相係咩，佢會明啲<small>唔寫都 send 得</small>';
     if (file) $('#draftImg').src = S.draft.url;
     else $('#draftImg').removeAttribute('src');
-    $('#input').placeholder = file ? '呢張相係…' : '打字…';
+    $('#input').placeholder = file ? '呢張相係…' : video ? '片入面…' : '打字…';
   }
 
   function switchTo(id) {
@@ -1209,7 +1218,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const input = $('#input');
     input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(120, input.scrollHeight) + 'px'; };
     input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('#composer').requestSubmit(); } };
-    $('#composer').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); const f = S.draft?.file; if (!t && !f) return; input.value = ''; input.style.height = 'auto'; setDraft(null); send(t, f); };
+    $('#composer').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); const f = S.draft?.file; const v = !!S.draft?.video; if (!t && !f) return; input.value = ''; input.style.height = 'auto'; setDraft(null); send(t, f, v); };
     $('#fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; setDraft(f); input.focus(); };
     $('#draftCancel').onclick = () => setDraft(null);
     $('#chips').onclick = (e) => {
@@ -1217,6 +1226,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (!b) return;
       if (b.dataset.more) return renderChips();
       if (b.dataset.game) return startGame();
+      if (b.dataset.video) { setDraft(null, true); $('#input').focus(); return; }
       send(b.textContent.replace(/^💗 /, ''));
       renderChips();
     };
