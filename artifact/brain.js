@@ -7,7 +7,7 @@ import { personaBlock, dynamicBlock } from './lib/prompt.js';
 import { hkNow } from './lib/time.js';
 import { uid8 } from './store.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
-import { humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
+import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
@@ -222,7 +222,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
       const ld = outfitDate(st);
       if (ld && (m.photo.showsFace || m.photo.byUser)) m.photo.outfit = ld.outfit.chosen || ld.outfit.options[0] || '';
       m.photo.season = seasonOf(hkNow().date);
-      if (st.hairNow && (m.photo.showsFace || m.photo.byUser)) m.photo.hair = st.hairNow;
+      if (hairOf(c, st) && (m.photo.showsFace || m.photo.byUser)) m.photo.hair = hairOf(c, st);
       if (photoGen) m.photo.status = 'generating'; // app.js 會經 WaveSpeed 連接器生成
       typing = { kind: 'photo', ms: photoGen ? rand(30000, 75000) : rand(12000, 30000) };
     } else if (kind === 'sticker') {
