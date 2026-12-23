@@ -11,6 +11,7 @@ import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_ID
 import { duePlay, markPlayDone, applyChoice, cardOpen, ensurePlay, gameStart, endTogether, GAMES } from './lib/play.js';
 import { atLeast } from './lib/unlock.js';
 import { addMemory, isCore } from './lib/memory.js';
+import { applyPast } from './lib/past.js';
 import { dateIdeas, KIND_LABEL } from './lib/couple.js';
 import { liveDate, startDateNow, continueDate, DATE_STEPS, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
@@ -185,7 +186,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // 選擇卡：撳一個，或者自己打字答
-  const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', confess: '💗' };
+  const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', past: '🎞️ 佢想問你', confess: '💗' };
   function cardHTML(m) {
     const k = m.card || {};
     const st = store.chars[S.active];
@@ -820,6 +821,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (ch) h += `<div class="card"><div class="t">📖 ${esc(ch.title)}</div><div class="steps">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < ch.step ? 'on' : ''}"></i>`).join('')}</div><div class="s">${ch.waiting ? '等緊你意見' : ch.choices.length ? `你同佢講：${esc(ch.choices.map((x) => x.label).join('；'))}` : '進行中，過幾日會有下文'}</div></div>`;
       h += st.chaptersDone.slice().reverse().map((x) => `<div class="card"><div class="t">${esc(x.title)}</div>${x.log?.length ? `<div class="s">${x.log.map(esc).join(' → ')}</div>` : ''}<div class="s">${x.by === 'user' ? `你話：${esc(x.choice)}` : '佢自己決定'} → ${esc(x.outcome)}</div></div>`).join('');
     } else if ((STAGES[st.stage]?.rank || 0) < 3) h += '<p class="note">去到知己，佢人生嘅大事會搵你商量，你嘅意見會真係改變佢。</p>';
+    if (c.past && (st.past?.known || st.past?.step > 1)) h += `<h3>以前嘅事</h3><div class="card">${st.past.log.length ? `<div class="s">${st.past.log.map(esc).join(' → ')}</div>` : ''}<div class="s">${st.past.off ? '你話過唔想再講，佢唔會提。' : '佢慢慢講緊。唔想聽可以叫停，佢唔會介意。'}</div><div class="acts"><button type="button" id="pastBtn">${st.past.off ? '可以講返' : '唔想再講'}</button></div></div>`;
     h += `<h3>一齊玩</h3><div class="card"><div class="t">🎮 ${esc(g.title)}</div><div class="s">${esc(g.desc)}${n.win + n.lose ? ` · ${g.free ? `過關 ${n.win} 次，共 ${n.win + n.lose} 次` : `估中 ${n.win}／${n.win + n.lose}`}` : ''}</div><div class="acts"><button type="button" id="playGame">開始</button></div></div>`;
     return h;
   }
@@ -865,6 +867,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       store.saveChar(id);
       openBond('bond');
     };
+    const pb = body.querySelector('#pastBtn');
+    if (pb) pb.onclick = () => { applyPast(c, st, st.past.off ? 'resume' : 'stop'); store.saveChar(id); openBond('bond'); };
     const re = body.querySelector('#reopen');
     if (re) re.onclick = () => { st.friendOnly = false; st.confess = { askedAt: 0, retryAt: 0 }; store.saveChar(id); openBond('bond'); };
     body.querySelectorAll('.theory [data-res]').forEach((b) => (b.onclick = () => {
