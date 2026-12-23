@@ -186,7 +186,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   // 選擇卡：撳一個，或者自己打字答
-  const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', past: '🎞️ 佢想問你', line: '💬 佢認真問你', confess: '💗' };
+  const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', past: '🎞️ 佢想問你', line: '💬 佢認真問你', episode: '🎲 你話點好？', confess: '💗' };
   function cardHTML(m) {
     const k = m.card || {};
     const st = store.chars[S.active];
