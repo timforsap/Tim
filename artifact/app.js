@@ -331,7 +331,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const st = ensureTogether(store.chars[c.id]);
     const why = dateBlock(c, st);
     if (why) return openSheet('出街', `<p class="note">${esc(why)}</p>`);
-    if (!startDateNow(st, x)) return;
+    const p = presence(c, st);
+    if (!startDateNow(st, { ...x, doing: p.status === 'busy' ? p.activity : '' })) return;
     store.saveChar(c.id);
     closeSheet();
     toBottom();
