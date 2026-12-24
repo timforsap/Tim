@@ -12,6 +12,7 @@ import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureToge
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
 import { nightNotes } from './lib/night.js';
+import { selfieNotes } from './lib/selfie.js';
 import { pastCue } from './lib/past.js';
 import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
@@ -124,6 +125,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
       { key: 'night', label: '半夜', text: mode === 'proactive' ? '' : nightNotes(st), cap: true },
       { key: 'news', label: '最新消息', text: newsNotes(st), cap: true },
+      { key: 'selfie', label: '自拍', text: extra.photoCapped ? '' : selfieNotes(c, st, all) },
       { key: 'photocap', label: '相片額度', text: extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '' },
       { key: 'chat', label: `對話（${msgs.length} 個泡泡）`, text: `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}` },
       { key: 'image', label: '相', text: !images?.length ? '' : images.length === 1 ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : `（用戶最新嗰 ${images.length} 張相依次附喺呢個訊息，你全部睇得到；user_photo_description 每張都寫埋。）` },
