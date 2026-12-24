@@ -15,6 +15,7 @@ import { atLeast } from './lib/unlock.js';
 import { addMemory, isCore, MEMORY_MAX } from './lib/memory.js';
 import { applyPast } from './lib/past.js';
 import { dateIdeas, KIND_LABEL } from './lib/couple.js';
+import { ticketLines } from './lib/datefun.js';
 import { liveDate, startDateNow, continueDate, DATE_STEPS, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
@@ -190,17 +191,18 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   // 選擇卡：撳一個，或者自己打字答
   const CARD_TAG = { chapter: '📖 佢想聽你意見', date: '📍 跟住點好？', game: '🎮 你估', past: '🎞️ 佢想問你', line: '💬 佢認真問你', episode: '🎲 你話點好？', beat: '💭 佢想知你點諗', confess: '💗' };
+  const FUN_TAG = { game: '🎮 即場鬥一局', route: '🔀 臨時改路線', mission: '🤫 秘密任務', meet: '👀 撞到人', trouble: '🌧️ 你話點算？' };
   function cardHTML(m) {
     const k = m.card || {};
     const st = store.chars[S.active];
     const open = cardOpen(st, m);
-    const end = k.kind === 'game' && k.picked;
+    const end = (k.kind === 'game' || (k.fun === 'mission' && k.picked !== 'own')) && k.picked;
     const opts = (k.options || []).map((o) => {
       const cls = end && o.id === k.answer ? 'right' : o.id === k.picked ? (end ? 'wrong' : 'on') : '';
       return `<button type="button" data-pick="${o.id}" class="${cls}" ${open ? '' : 'disabled'}>${end && o.id === k.answer ? '✓ ' : cls === 'wrong' ? '✗ ' : ''}${esc(o.label)}</button>`;
     }).join('');
     const foot = k.own ? `你答：${esc(k.own)}` : open ? (k.kind === 'game' ? '' : '或者自己打字答佢') : k.picked ? '' : '過咗喇';
-    return `<div class="cardtag">${CARD_TAG[k.kind] || ''}</div><div class="cardq">${esc(m.text)}</div><div class="opts">${opts}</div>${foot ? `<div class="cardfoot">${foot}</div>` : ''}`;
+    return `<div class="cardtag">${FUN_TAG[k.fun] || CARD_TAG[k.kind] || ''}</div><div class="cardq">${esc(m.text)}</div><div class="opts">${opts}</div>${foot ? `<div class="cardfoot">${foot}</div>` : ''}`;
   }
   function pickCard(mid, opt) {
     const id = S.active;
@@ -737,7 +739,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         const ideas = st.stage === 'together' ? dateIdeas(c, st) : [];
         body += `<h3>即刻出街</h3><p class="note">唔跟時鐘：行完一段，撳「繼續約會」先去下一段，中間可以慢慢傾。</p>${ideas.length ? `<div class="ideas">${ideas.map((x, i) => `<button type="button" data-di="${i}">${esc(KIND_LABEL[x.kind])}：${esc(x.label)}</button>`).join('')}</div>` : ''}<div class="field row"><input type="text" id="datePlace" maxlength="40" placeholder="去邊？例如：深水埗食糖水" aria-label="去邊"><button class="btn" type="button" id="dateGo">出發</button></div>`;
       }
-      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d) => `<div class="card"><div class="t">${esc(mdLabel(d.day))} · ${esc(d.place)}</div>${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.choices?.length ? `<div class="s">你揀過：${esc(d.choices.join('、'))}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
+      body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d, i) => `<div class="card ticket"><div class="t"><span>${esc(mdLabel(d.day))} · ${esc(d.place)}</span><span class="no">No. ${String(dates.length - i).padStart(3, '0')}</span></div>${ticketLines(c, d).map(([k, v]) => `<div class="s">${k} ${esc(v)}</div>`).join('')}${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.choices?.length ? `<div class="s">你揀過：${esc(d.choices.join('、'))}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
       if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
       ensureHuman(st);
       if (st.capsule) body += `<h3>時間膠囊</h3><div class="card"><div class="t">${st.capsule.opened ? '💌 已經打開' : `🔒 ${esc(mdLabel(hkNow(st.capsule.openAt).date))} 先開得`}</div><div class="s">${esc(fmtDay(st.capsule.writtenAt))} 寫${st.capsule.opened ? '' : '，佢唔肯講寫咗咩'}</div></div>`;
