@@ -6,6 +6,7 @@ import { fitPrompt, SOFT_BYTES, HARD_FALLBACK } from './lib/budget.js';
 import { personaBlock, dynamicBlock } from './lib/prompt.js';
 import { hkNow } from './lib/time.js';
 import { uid8 } from './store.js';
+import { tensionNotes } from './lib/tension.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
@@ -118,6 +119,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'dynamic', label: '而家、今日、摘要、記憶', text: dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive, stageOverride }) },
       { key: 'bond', label: '關係', text: bondNotes(c, ensureBond(st), store.user, mode), cap: true },
       { key: 'play', label: '章節、遊戲、拍拖', text: playNotes(c, st, card, mode) },
+      { key: 'tension', label: '氣氛', text: tensionNotes(c, st, { msgs, mode, card, user: store.user }) },
       { key: 'pastcue', label: '以前嘅事', text: mode === 'proactive' ? '' : pastCue(c, st, msgs) },
       { key: 'together', label: '約會同地方', text: togetherNotes(c, ensureTogether(st), store.user), cap: true },
       { key: 'human', label: '節日、忙碌、膠囊', text: humanNotes(c, ensureHuman(st), mode), cap: true },
@@ -260,7 +262,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   if ((freeGame || newCard?.card.kind === 'game') && count) st.gameAsked = [...st.gameAsked, str(out.play?.story || newCard?.text).slice(0, 60)].filter(Boolean).slice(-20);
   if (freeGame && count) st.game = { free: true, at: now };
   if (mode !== 'proactive' && st.choiceNote === usedNote) st.choiceNote = ''; // 生成期間先揀嘅留返下次
-  const played = applyPlayOutput(c, st, out, { card, lastUser, mode });
+  const played = applyPlayOutput(c, st, out, { card, lastUser, mode, user: store.user });
   for (const mm of played.mem) addMemory(st, mm, uid8);
   if (played.answered && !changed.includes(played.answered)) changed.push(played.answered);
 
