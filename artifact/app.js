@@ -15,6 +15,7 @@ import { atLeast } from './lib/unlock.js';
 import { addMemory, isCore, MEMORY_MAX } from './lib/memory.js';
 import { applyPast } from './lib/past.js';
 import { dateIdeas, KIND_LABEL } from './lib/couple.js';
+import { petLabel } from './lib/petname.js';
 import { ticketLines } from './lib/datefun.js';
 import { openDebts, payDebts } from './lib/datelink.js';
 import { liveDate, startDateNow, continueDate, dateStep, dateOver, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
@@ -947,7 +948,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const s = STAGES[st.stage] || STAGES.new;
     const days = Math.max(0, Math.floor((Date.now() - (st.metAt || Date.now())) / 86400000));
     const bar = (l, v) => `<div class="bondrow"><span>${l}</span><div class="bar"><i style="width:${v}%"></i></div></div>`;
-    let h = `<h3>我哋嘅關係</h3><div class="card"><div class="t">${esc(s.label)} <span class="s">識咗 ${days} 日${st.nickname ? ` · 佢叫你「${esc(st.nickname)}」` : ''}</span></div>`;
+    let h = `<h3>我哋嘅關係</h3><div class="card"><div class="t">${esc(s.label)} <span class="s">識咗 ${days} 日${petLabel(c, st, store.user) || st.nickname ? ` · 佢叫你「${esc(petLabel(c, st, store.user) || st.nickname)}」` : ''}</span></div>`;
     if (!st.settings.realism) h += bar('信任', b.trust) + bar('親密', st.affinity) + bar('了解', b.know) + bar('默契', b.rely);
     if (st.conflict) h += `<div class="s warn">😤 拗緊交：${esc(st.conflict.topic)}</div>`;
     h += '</div>' + playHTML(c, st);
