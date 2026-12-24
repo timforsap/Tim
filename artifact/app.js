@@ -16,7 +16,8 @@ import { addMemory, isCore, MEMORY_MAX } from './lib/memory.js';
 import { applyPast } from './lib/past.js';
 import { dateIdeas, KIND_LABEL } from './lib/couple.js';
 import { ticketLines } from './lib/datefun.js';
-import { liveDate, startDateNow, continueDate, DATE_STEPS, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
+import { openDebts, payDebts } from './lib/datelink.js';
+import { liveDate, startDateNow, continueDate, dateStep, dateOver, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
 
 {
@@ -309,11 +310,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const bar = $('#datebar');
     bar.hidden = !d;
     if (!d) return;
-    const n = d.stage || 0;
     const last = store.msgs[S.active].at(-1);
     const wait = d.push || S.busy.has(S.active) || !!st.pending || (last && last.deliverAt > Date.now());
-    const info = `💞 ${d.place} · ${n ? DATE_STEPS[Math.min(n, 4) - 1] : '就嚟見面'}`;
-    const label = wait && !(d.push && S.retry) ? '等佢…' : n >= 4 ? '🏠 返屋企' : '▶ 繼續約會';
+    const info = `💞 ${d.place} · ${dateStep(d)}`;
+    const label = wait && !(d.push && S.retry) ? '等佢…' : dateOver(d) ? '🏠 返屋企' : '▶ 繼續約會';
     if ($('#dateInfo').textContent !== info) $('#dateInfo').textContent = info;
     if ($('#dateNext').textContent !== label) $('#dateNext').textContent = label;
     $('#dateNext').disabled = label === '等佢…';
@@ -409,7 +409,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (st.pending) return null;
     if (presence(c, st).status === 'asleep') return null;
     if (!store.msgs[c.id].some((m) => m.role === 'user')) return null;
-    return dueDateSpecial(c, ensureTogether(st), store.user);
+    const sp = dueDateSpecial(c, ensureTogether(st), store.user);
+    if (sp?.glow && Date.now() - (store.msgs[c.id].at(-1)?.deliverAt || 0) < 15 * 60000) return null; // 散咗仲傾緊就唔使
+    return sp;
   }
 
   function handleError(e, id) {
@@ -740,6 +742,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         const ideas = st.stage === 'together' ? dateIdeas(c, st) : [];
         body += `<h3>即刻出街</h3><p class="note">唔跟時鐘：行完一段，撳「繼續約會」先去下一段，中間可以慢慢傾。</p>${ideas.length ? `<div class="ideas">${ideas.map((x, i) => `<button type="button" data-di="${i}">${esc(KIND_LABEL[x.kind])}：${esc(x.label)}</button>`).join('')}</div>` : ''}<div class="field row"><input type="text" id="datePlace" maxlength="40" placeholder="去邊？例如：深水埗食糖水" aria-label="去邊"><button class="btn" type="button" id="dateGo">出發</button></div>`;
       }
+      const debts = openDebts(st);
+      if (debts.length) body += `<h3>未找數</h3>${debts.map((x) => `<div class="card"><div class="t">${x.by === 'char' ? '佢欠你' : '你欠佢'}</div><div class="s">${esc(x.what)}（${esc(mdLabel(x.day))} ${esc(x.place)}）</div><div class="acts"><button type="button" data-paid="${esc(x.id)}">✅ 找清咗</button></div></div>`).join('')}`;
       body += `<h3>我哋去過嘅約會</h3>${dates.length ? dates.map((d, i) => `<div class="card ticket"><div class="t"><span>${esc(mdLabel(d.day))} · ${esc(d.place)}</span><span class="no">No. ${String(dates.length - i).padStart(3, '0')}</span></div>${ticketLines(c, d).map(([k, v]) => `<div class="s">${k} ${esc(v)}</div>`).join('')}${d.highlight ? `<div class="s">佢記得：${esc(d.highlight)}</div>` : ''}${d.choices?.length ? `<div class="s">你揀過：${esc(d.choices.join('、'))}</div>` : ''}${d.souvenir ? `<div class="s">🎁 ${esc(d.souvenir)}</div>` : ''}</div>`).join('') : '<div class="empty">仲未有。</div>'}`;
       if (st.places.length) body += `<h3>我哋嘅地方</h3>${st.places.slice().reverse().map((p) => `<div class="card"><div class="t">📍 ${esc(p.name)} <span class="s">${p.visits} 次</span></div><div class="s">第一次：${esc(mdLabel(p.first))}${p.note ? ` · ${esc(p.note)}` : ''}</div></div>`).join('')}`;
       ensureHuman(st);
@@ -754,6 +758,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const body2 = $('#sheetBody');
       body2.querySelectorAll('[data-now]').forEach((b) => (b.onclick = () => goDate({ id: b.dataset.now })));
       body2.querySelectorAll('[data-di]').forEach((b) => (b.onclick = () => { const x = dateIdeas(c, st)[+b.dataset.di]; goDate({ place: x.place, activity: x.note, kind: x.kind }); }));
+      body2.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = () => { payDebts(st, [b.dataset.paid]); store.saveChar(c.id); openBond('us'); }));
       const go = body2.querySelector('#dateGo');
       if (go) go.onclick = () => { const place = body2.querySelector('#datePlace').value.trim(); if (place) goDate({ place }); };
     }
