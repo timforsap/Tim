@@ -2,7 +2,7 @@
 import { CHAR_BY_ID } from './lib/characters.js';
 import { presence } from './lib/presence.js';
 import { retrieve, addMemory, markRecalled, searchArchive, markOutdated, markFollowed, shortId } from './lib/memory.js';
-import { fitPrompt, SOFT_BYTES, HARD_FALLBACK } from './lib/budget.js';
+import { STEPS, fitPrompt, SOFT_BYTES, HARD_FALLBACK } from './lib/budget.js';
 import { personaBlock, dynamicBlock } from './lib/prompt.js';
 import { hkNow } from './lib/time.js';
 import { uid8 } from './store.js';
@@ -22,7 +22,7 @@ import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
 import { journalDaysMissing, messagesOn, normalizeJournal, relevantJournals, journalNotes, JOURNAL_FORMAT, applyPeopleUpdates, applyEventUpdates, peopleNotes, PEOPLE_FORMAT, consolidationDue, consolidationInput, applyConsolidation, CONSOLIDATE_FORMAT, ensurePeople } from './lib/journal.js';
 
-const WINDOW = 72;
+const WINDOW = STEPS[0].window;
 const SUMMARY_EVERY = 24;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(+n) ? +n : lo));
 const rand = (a, b) => a + Math.random() * (b - a);
