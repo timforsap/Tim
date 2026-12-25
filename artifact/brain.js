@@ -10,6 +10,7 @@ import { tensionNotes, tensionState } from './lib/tension.js';
 import { sweetNotes } from './lib/sweet.js';
 import { nearNotes } from './lib/nearby.js';
 import { heartNotes } from './lib/heart.js';
+import { dropLeak } from './lib/leak.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
@@ -50,7 +51,7 @@ function describe(m, name, byId) {
   else if (m.type === 'sticker') body = `［貼圖 ${m.text}］`;
   else if (m.type === 'letter') body = `［時間膠囊信：${str(m.text).slice(0, 200)}］`;
   else if (m.type === 'card') { const k = m.card || {}; const o = k.options?.find((x) => x.id === k.picked)?.label || k.own; body = `［等佢揀：${m.text}（${(k.options || []).map((x) => x.label).join('／')}）${o ? `→ 用戶揀咗「${o}」${k.answer ? (k.picked === k.answer ? '，啱' : '，錯') : ''}` : '→ 未揀'}］`; }
-  else body = m.text;
+  else body = m.role === 'char' ? dropLeak(m.text) || '…' : m.text; // 唔好俾佢睇返自己講過嗰句，越講越慣
   const r = m.reactions?.length ? ` ［reaction：${m.reactions.map((x) => (x.by === 'user' ? '用戶' : name) + x.emoji).join(' ')}］` : '';
   return `[${fmt(m.ts)}] ${who}：${q}${body}${r}`;
 }
@@ -223,8 +224,12 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
 
   let t = sentAt && mode === 'proactive' ? sentAt : readAt; // 半夜嗰句：時間係嗰晚
   let count = 0;
+  // 佢講「我唔追」：剔走；佢自己先提到「追」，或者成個回覆得呢句，就留返
+  const saidChase = mode !== 'proactive' && /追|chas/i.test(lastUser?.text || '');
+  const clean = (b) => (saidChase || b?.kind === 'photo' ? str(b?.text) : dropLeak(str(b?.text))).trim();
+  const anyLeft = out.bubbles.some((b) => b?.kind === 'photo' || clean(b));
   for (const b of leave ? [] : out.bubbles.slice(0, maxBubbles(msgs, mode, c))) {
-    const text = str(b?.text).trim();
+    const text = anyLeft ? clean(b) : str(b?.text).trim();
     let kind = ['text', 'photo', 'sticker'].includes(b?.kind) ? b.kind : 'text';
     const m = { role: 'char', type: 'text', text, reactions: [] };
     if (dbgId) m.dbg = dbgId;
