@@ -9,6 +9,7 @@ import { uid8 } from './store.js';
 import { tensionNotes, tensionState } from './lib/tension.js';
 import { sweetNotes } from './lib/sweet.js';
 import { nearNotes } from './lib/nearby.js';
+import { heartNotes } from './lib/heart.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
@@ -122,6 +123,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'bond', label: '關係', text: bondNotes(c, ensureBond(st), store.user, mode), cap: true },
       { key: 'play', label: '章節、遊戲、拍拖', text: playNotes(c, st, card, mode, store.user) },
       { key: 'tension', label: '氣氛', text: tensionNotes(c, st, { msgs, mode, card, user: store.user }) },
+      { key: 'heart', label: '底線、認真傾', text: heartNotes(c, st, store.user, mode) },
       { key: 'near', label: '喺埋一齊', text: nearNotes(st, pres, mode) },
       { key: 'sweet', label: '撒嬌同情話', text: sweetNotes(c, st, { msgs, mode, card: card || extra.ask, seed: extra.seed || usedNote, user: store.user, busy: !!tensionState(c, st, { msgs, mode, card, user: store.user }) }) },
       { key: 'pastcue', label: '以前嘅事', text: mode === 'proactive' ? '' : pastCue(c, st, msgs) },
@@ -266,7 +268,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   if ((freeGame || newCard?.card.kind === 'game') && count) st.gameAsked = [...st.gameAsked, str(out.play?.story || newCard?.text).slice(0, 60)].filter(Boolean).slice(-20);
   if (freeGame && count) st.game = { free: true, at: now };
   if (mode !== 'proactive' && st.choiceNote === usedNote) st.choiceNote = ''; // 生成期間先揀嘅留返下次
-  const played = applyPlayOutput(c, st, out, { card, lastUser, mode, user: store.user });
+  const played = applyPlayOutput(c, st, out, { card, lastUser, mode, user: store.user, said: all.filter((m) => m.role === 'user' && m.type !== 'photo' && m.text && m.readAt === readAt).slice(-8).map((m) => m.text) });
   for (const mm of played.mem) addMemory(st, mm, uid8);
   if (played.answered && !changed.includes(played.answered)) changed.push(played.answered);
 

@@ -7,6 +7,7 @@ import { nightDue, markNight, stayAwake } from './lib/night.js';
 import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { nearOn, nearInput, endNear } from './lib/nearby.js';
+import { heartBusy, heartDue, hurtList, dropHurt } from './lib/heart.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
 import { budgetLabel } from './lib/budget.js';
@@ -330,6 +331,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
   function dateBlock(c, st) {
     if (store.personaStale[c.id]) return '佢仲未準備好。';
+    if (heartBusy(st)) return '佢有嘢想同你認真傾，傾掂咗先出街啦。';
     if (st.conflict) return '你哋拗緊交，傾返掂先啦。';
     if (presence(c, st).status === 'asleep') return '佢瞓咗，醒咗先。';
     if (st.pending || S.busy.has(c.id)) return '佢仲有嘢未覆你，等陣先。';
@@ -384,7 +386,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function proactiveDue(c, st) {
     const p = presence(c, st);
-    if (p.status === 'asleep' || st.pending || st.conflict || nearOn(st)) return false;
+    if (p.status === 'asleep' || st.pending || st.conflict || heartBusy(st) || nearOn(st)) return false;
     const msgs = store.msgs[c.id];
     const last = msgs[msgs.length - 1];
     const now = Date.now();
@@ -410,6 +412,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
     const lastPro = [...msgs].reverse().find((m) => m.proactive);
     if (lastPro && (!lastUser || lastUser.ts < lastPro.ts) && now - lastPro.ts < 6 * 3600000) return null;
+    if (heartBusy(st)) { // 有嘢要傾：其他嘢等陣，除咗你生日
+      const sp = dueSpecial(c, st, store.user, msgs.slice(-120), now);
+      return sp?.key?.startsWith('ubday-') ? sp : heartDue(c, st, store.user, now);
+    }
     const bond = dueBondSpecial(c, ensureBond(st), store.user, last?.deliverAt || 0, now);
     if (st.conflict) return bond; // 拗緊交：唔會扮冇事 send 節日、回顧之類
     return dueSpecial(c, st, store.user, msgs.slice(-120), now) || bond || duePlay(c, st, store.user, now) || dueHumanSpecial(c, ensureHuman(st), store.user, msgs.slice(-300), now) || dueThrowback(c, st, store.archiveFor(c.id), now);
@@ -929,7 +935,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (store.personaStale[id]) return openPersonaSheet(id);
     const c = CHAR_BY_ID[id];
     const st = ensurePlay(ensureBond(store.chars[id]));
-    const why = st.conflict ? '你哋拗緊交，佢而家冇心情玩。' : st.pending || S.busy.has(id) ? '佢仲有嘢未覆你，等陣先。' : presence(c, st).status === 'asleep' ? '佢瞓咗，醒咗先玩。' : '';
+    const why = st.conflict || heartBusy(st) ? '佢而家冇心情玩，傾掂咗先。' : st.pending || S.busy.has(id) ? '佢仲有嘢未覆你，等陣先。' : presence(c, st).status === 'asleep' ? '佢瞓咗，醒咗先玩。' : '';
     if (why) return openSheet('🎮 ' + GAMES[id].title, `<p class="note">${why}</p>`);
     closeSheet();
     st.pending = { mode: 'proactive', dueAt: Date.now(), ...gameStart(c, st) };
@@ -965,7 +971,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     let h = `<h3>我哋嘅關係</h3><div class="card"><div class="t">${esc(s.label)} <span class="s">識咗 ${days} 日${petLabel(c, st, store.user) || st.nickname ? ` · 佢叫你「${esc(petLabel(c, st, store.user) || st.nickname)}」` : ''}</span></div>`;
     if (!st.settings.realism) h += bar('信任', b.trust) + bar('親密', st.affinity) + bar('了解', b.know) + bar('默契', b.rely);
     if (st.conflict) h += `<div class="s warn">😤 拗緊交：${esc(st.conflict.topic)}</div>`;
-    h += '</div>' + playHTML(c, st);
+    if (heartBusy(st)) h += `<div class="s warn">${st.heart.talk.state === 'space' ? '🌙 佢想靜一靜，之後會自己搵返你' : '💬 佢有嘢想同你傾'}：${esc(st.heart.talk.topic)}</div>`;
+    h += '</div>';
+    const hurts = hurtList(st);
+    if (hurts.length) h += `<h3>佢講過介意</h3>${hurts.map((x) => `<div class="card"><div>${esc(x.topic)}</div><div class="s">${x.quotes.map((q) => `「${esc(q)}」`).join(' ')}</div><div class="acts"><button type="button" data-hurt="${esc(x.id)}">佢誤會咗</button></div></div>`).join('')}`;
+    h += playHTML(c, st);
     const th = st.theories.filter((t) => t.status !== 'wrong').slice().reverse();
     h += `<h3>佢眼中嘅你</h3>${th.length ? th.map((t) => `<div class="card theory" data-th="${t.id}"><div>${t.status === 'confirmed' ? '✓ ' : '🤔 '}${esc(t.text)}</div>${t.status === 'guess' ? '<div class="acts"><button type="button" data-res="confirmed">👍 啱</button><button type="button" data-res="wrong">👎 唔係</button></div>' : ''}</div>`).join('') : '<div class="empty">佢會慢慢對你有自己嘅睇法，會喺度出現。</div>'}`;
     const prs = st.userPromises.filter((p) => p.status === 'open');
@@ -990,6 +1000,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const body = $('#sheetBody');
     const id = c.id;
     body.querySelector('#playGame').onclick = startGame;
+    body.querySelectorAll('[data-hurt]').forEach((b) => { b.onclick = () => { if (dropHurt(st, b.dataset.hurt)) st.choiceNote = '佢話之前有句說話係你誤會咗，你信佢，件事過咗，唔使再提。'; store.saveChar(id); openBond('bond'); }; });
     const un = body.querySelector('#uncouple');
     if (un) un.onclick = () => {
       if (!un.dataset.sure) { un.dataset.sure = '1'; un.textContent = '真係？再撳一次確定'; return; }
@@ -1205,7 +1216,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>
       <h3>似真人（六個角色共用，即時生效）</h3>
       <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
-      <div class="field"><label for="setConflict">嗌交<small style="display:block;opacity:.7">佢有自己諗法，間中會唔順住你；和好之後你哋信任會深咗。</small></label><select id="setConflict">${Object.entries(CONFLICT_MODES).map(([k, l]) => `<option value="${k}" ${(u.conflicts || 'mild') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field"><label for="setConflict">嗌交<small style="display:block;opacity:.7">佢有自己諗法，間中會唔順住你；和好之後你哋信任會深咗。同一件事傷到佢幾次，佢會認真搵你傾，但唔會同你分手。揀「唔會」就兩樣都冇。</small></label><select id="setConflict">${Object.entries(CONFLICT_MODES).map(([k, l]) => `<option value="${k}" ${(u.conflicts || 'mild') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <label class="toggle"><span>記憶模糊<small>好耐之前又唔重要嘅細節，佢會問「係咪你話過…？」而唔係次次完美記得。重要同 📌 嘅事一定記得。</small></span><input type="checkbox" id="setFuzzy" ${u.fuzzyMemory !== false ? 'checked' : ''}></label>
       <h3>最新消息</h3>
       <label class="toggle"><span>上網查賽果同新聞<small>你問起先查，佢哋間中亦會睇自己隊波。只會搜尋公開題目（例如「利物浦最近賽果」），唔會送出你嘅名、對話或者記憶。查嗰次會慢啲、用多啲 Claude 用量；每日最多 ${DAILY_CAP} 次，今日用咗 ${newsCount(u)} 次。</small></span><input type="checkbox" id="setNews" ${u.webNews !== false ? 'checked' : ''}></label>`) + panel('photo', `
