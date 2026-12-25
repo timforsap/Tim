@@ -177,6 +177,8 @@ OMNIVOICE_URL=http://localhost:8000 npm run voices
 
 唔使開 server、唔使 API key：喺 claude.ai 入面開，用你自己嘅 Claude 帳戶回覆，數據存喺 artifact 嘅私人 db（`data/users/<你>/`，連 artifact 擁有人都睇唔到）。同一套角色同 prompt（`lib/characters.js`、`lib/prompt.js` 等）。
 
+**測試版**：`node artifact/make-test.mjs <正版資料夾> <輸出資料夾>` 會整一份標明「測試版」嘅副本（黃色橫額、預設唔生圖、備份檔名有 TEST），用另一個 artifact 開，數據同正版完全分開。
+
 同 server 版嘅分別：
 - 冇語音；冇即時天氣／假期來源，角色會老實唔講實數。
 - 真實相片：經你喺 claude.ai 加咗嘅 **WaveSpeed 連接器**（`artifact/photogen.js`）生成，模型次序（預設 GPT 2.5 Flare 先）、定妝照、「唔出樣唔帶參考相」同 server 版一樣（共用 `lib/photoprompt.js`）。相用 base64 返嚟、存做你私人嘅 artifact asset；定妝照喺每個角色嘅設定生（每次一張，角度輪住轉）再揀。設定入面可以熄；冇連接器或者生成失敗就顯示描述卡（有「重試」）。熄咗頁面時未完成嘅相，下次打開會接返。
