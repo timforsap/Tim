@@ -11,6 +11,7 @@ import { sweetNotes } from './lib/sweet.js';
 import { nearNotes } from './lib/nearby.js';
 import { heartNotes } from './lib/heart.js';
 import { dropLeak } from './lib/leak.js';
+import { crowdNotes } from './lib/crowd.js';
 import { glowNotes, glowState } from './lib/glow.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
@@ -341,6 +342,7 @@ ${personaBlock(c, { voice: false, stages: false })}
 故事線：
 ${active.map((t) => `- 「${t.title}」進度 ${t.progress}/10 張力 ${t.tension}/10：${t.log.slice(-4).join(' → ')}${t.userAdvice.length ? `｜用戶建議：${t.userAdvice.slice(-3).join('；')}` : ''}`).join('\n')}
 ${canonNotes(ensurePlay(st))}
+${crowdNotes(c, st)}
 ${st.canon.length || st.chapter ? '今日計劃、小事同故事線唔可以同上面打交：已經有結果嘅事唔好重開，進行中嘅大事唔好另外開一條故事線、唔好寫到有結果。如果你返工地方或者做嘅嘢變咗，用 overrides 寫返今日真實行程（例如喺自己新舖開工）。' : ''}
 上次心情：${st.mood.label}（${st.mood.cause}）
 ${low ? `你嘅狀態：${low.text}\n` : ''}${busyText ? `${busyText}\n` : ''}${occ ? `${occ}\n` : ''}最近同用戶傾過（節錄）：
