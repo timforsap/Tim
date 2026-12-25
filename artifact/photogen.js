@@ -1,7 +1,7 @@
 // 真實相片（claude.ai 版）：經你喺 claude.ai 加咗嘅 WaveSpeed 連接器生成。
 // 流程同 server 版一樣：有定妝照就用 edit 模型跟住張臉畫；唔出樣嘅相唔帶參考；四個模型依次試。
 // 相用 base64 返嚟，存喺你私人嘅 artifact 儲存（assets），唔經任何外部網址。
-import { MODEL_INFO, DEFAULT_CHAIN, buildImagePrompt, refPrompt, promptWithAvoid, modelPrice } from './lib/photoprompt.js';
+import { MODEL_INFO, DEFAULT_CHAIN, buildImagePrompt, pickShot, refPrompt, promptWithAvoid, modelPrice } from './lib/photoprompt.js';
 
 export const SERVER = 'Wavespeed MCP';
 const NO_CACHE = { cache: false };
@@ -129,6 +129,10 @@ async function runChain(prompt, ref, onSubmit) {
 export async function generateCharPhoto(store, c, m) {
   let ref = null;
   if (m.photo.showsFace) ref = await refDataUri(store, c.id).catch((e) => (console.warn('[ref]', e), null)); // 唔出樣嘅相唔帶參考，否則模型會畫埋張臉
+  if (m.photo.showsFace) { // 每次（重試都係）派一個近排未用過嘅鏡頭
+    const recent = (store.msgs[c.id] || []).filter((x) => x !== m && x.photo?.shot).map((x) => x.photo.shot);
+    m.photo.shot = pickShot(m.photo, m.photo.shot ? [...recent, m.photo.shot] : recent);
+  }
   const prompt = promptWithAvoid(buildImagePrompt(c, m.photo, { withRef: !!ref }));
   const { blob, model } = await runChain(prompt, ref, (pred) => {
     m.photo.pred = { ...pred, at: Date.now() };
