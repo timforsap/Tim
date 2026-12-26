@@ -227,7 +227,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   // 角色嘅相：生成咗就顯示相；生成緊／出唔到就顯示相片描述卡
   function charPhotoHTML(m, { album = false } = {}) {
     const p = m.photo || {};
-    if (p.url) return `<div class="photo"><img src="${esc(p.url)}" alt="${esc(p.scene)}" loading="lazy"></div>`;
+    if (p.url) return `<div class="photo"><img src="${esc(p.url)}" alt="${esc(p.scene)}" loading="lazy"></div>${album ? '' : p.redo ? '<div class="genfail">🖐 重畫緊…出到先換走呢張</div>' : p.redoError ? `<div class="genfail">重畫唔到，舊相留返（${esc(p.redoError)}）</div>` : ''}`;
     if (p.status === 'generating') return `<div class="photocard pending"><div class="gen">📷 相傳送緊…</div><div class="scene">${esc(p.scene)}</div></div>`;
     const fail = p.status === 'failed' && !album ? `<div class="genfail">相出唔到${p.error ? '：' + esc(p.error) : ''} <button type="button" data-regen="${m.id}">重試</button></div>` : '';
     return `<div class="photocard"><div class="gen">相片</div><div class="scene">${esc(p.scene)}</div></div>${fail}`;
@@ -237,15 +237,21 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   function startPhotos(id) {
     const c = CHAR_BY_ID[id];
     for (const m of store.msgs[id]) {
-      if (m.role !== 'char' || m.type !== 'photo' || m.photo?.status !== 'generating' || S.gen.has(m.id)) continue;
-      const age = Date.now() - (m.photo.pred?.at || m.typingFrom || m.ts || 0);
+      if (m.role !== 'char' || m.type !== 'photo' || !(m.photo?.status === 'generating' || m.photo?.redo) || S.gen.has(m.id)) continue;
+      const redo = m.photo.redo; // 重畫：舊相留到新相出到先換
+      const age = Date.now() - (m.photo.pred?.at || redo || m.typingFrom || m.ts || 0);
       S.gen.add(m.id);
       const job = m.photo.pred && age < 15 * 60000 ? resumeCharPhoto(store, c, m) : age < 10 * 60000 ? generateCharPhoto(store, c, m) : Promise.reject(new Error('上次未生成完就熄咗頁面'));
       job
         .catch((e) => {
           console.warn('[photo]', e);
-          m.photo.status = 'failed';
-          m.photo.error = errText(e);
+          if (redo) {
+            delete m.photo.redo;
+            m.photo.redoError = errText(e);
+          } else {
+            m.photo.status = 'failed';
+            m.photo.error = errText(e);
+          }
           delete m.photo.pred;
           store.saveMessages(id, [m]);
         })
@@ -1350,8 +1356,19 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const her = m?.role === 'char' && m.type === 'photo';
     $('#viewer').dataset.id = her ? m.id : '';
     $('#viewerActs').hidden = !her;
-    $('#viewerActs').innerHTML = her ? Object.entries(PHOTO_REACTIONS).filter(([k]) => k !== 'outfit' || m.photo?.showsFace !== false).map(([k, v]) => `<button type="button" data-preact="${k}" class="${m.photo?.liked === k ? 'on' : ''}">${v.label}</button>`).join('') : '';
+    $('#viewerActs').innerHTML = her ? Object.entries(PHOTO_REACTIONS).filter(([k]) => k !== 'outfit' || m.photo?.showsFace !== false).map(([k, v]) => `<button type="button" data-preact="${k}" class="${m.photo?.liked === k ? 'on' : ''}">${v.label}</button>`).join('') + (canRedraw(m) ? '<button type="button" data-redraw>🖐 畫錯咗，重畫</button>' : '') : '';
     $('#viewer').hidden = false;
+  }
+  const canRedraw = (m) => !!m.photo?.url && !m.photo.throwback && !m.photo.redo && store.user.photoGen !== false;
+  // 畫錯咗（多隻手之類）：靜靜雞換走張相，唔 send 訊息、唔郁關係同約會
+  function redrawPhoto(m) {
+    if (!canRedraw(m) || S.gen.has(m.id)) return;
+    m.photo.redo = Date.now();
+    delete m.photo.redoError;
+    delete m.photo.pred;
+    store.saveMessages(S.active, [m]);
+    startPhotos(S.active);
+    renderMessages(true);
   }
   // 對佢張相有反應：記低佢鍾意咩相，再引用張相講出嚟
   function reactPhoto(m, kind) {
@@ -1506,8 +1523,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     $('#viewer').onclick = (e) => {
       if (performance.now() - (S.heldAt ?? -1e4) < 400) return;
       const kind = e.target.closest('[data-preact]')?.dataset.preact;
-      const m = kind && store.msgs[S.active].find((x) => x.id === $('#viewer').dataset.id);
+      const redraw = !!e.target.closest('[data-redraw]');
+      const m = (kind || redraw) && store.msgs[S.active].find((x) => x.id === $('#viewer').dataset.id);
       $('#viewer').hidden = true;
+      if (m && redraw) { closeSheet(); return redrawPhoto(m); }
       if (m) { closeSheet(); reactPhoto(m, kind); }
     };
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { markSeen(); process(S.active, { open: true }); } });

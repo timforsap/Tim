@@ -157,6 +157,8 @@ async function finish(store, c, m, blob, model) {
   m.photo.assetId = up.assetId;
   m.photo.model = model;
   m.photo.status = 'done';
+  delete m.photo.redo;
+  delete m.photo.redoError;
   delete m.photo.pred;
   store.saveMessages(c.id, [m]);
   return up.url;
