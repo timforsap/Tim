@@ -4,6 +4,7 @@ import { presence, STATUS_LABEL } from './lib/presence.js';
 import { hkNow } from './lib/time.js';
 import { Store, uid8 } from './store.js';
 import { nightDue, markNight, stayAwake } from './lib/night.js';
+import { pingDue, pingsAt, pingLive, markPing, tryPing, wakeForPing, openPings, cancelPing } from './lib/ping.js';
 import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { nearOn, nearInput, endNear } from './lib/nearby.js';
@@ -468,6 +469,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     return out;
   }
 
+  const pingFor = (c, st) => pingDue(c, st, store.msgs[c.id], Date.now(), { together: nearOn(st) || stealOn(st) });
+
   async function process(id, { open = false } = {}) {
     if (S.busy.has(id) || S.resetting.has(id) || store.personaStale[id]) return;
     const c = CHAR_BY_ID[id];
@@ -485,13 +488,16 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
     let mode = null;
     let special = null;
+    const pingT = Date.now();
+    const duePings = pingsAt(st, pingT).length > 0;
     if (st.pending) {
-      const ready = p.status !== 'asleep' && (st.pending.dueAt == null || st.pending.dueAt <= Date.now());
+      const ready = pingLive(st) || p.status !== 'asleep' && (st.pending.dueAt == null || st.pending.dueAt <= Date.now());
       if (ready) mode = st.pending.mode;
       else if (st.pending.dueAt) armTimer(id, st.pending.dueAt - Date.now());
-    } else if ((special = dateDue(c, st) || nightDue(c, st, store.msgs[id], store.user) || specialDue(c, st))) mode = 'proactive';
+    } else if ((special = dateDue(c, st) || pingFor(c, st) || nightDue(c, st, store.msgs[id], store.user) || specialDue(c, st))) mode = 'proactive';
     else if (open && proactiveDue(c, st)) mode = 'proactive';
     if (!mode) return;
+    if (duePings) { tryPing(st); wakeForPing(c, st); }
 
     const pend = st.pending;
     st.pending = null;
@@ -523,11 +529,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       }
       const found = await lookNews(c, st, mode, !!(special || seed));
       if (found?.own) seed = `你啱啱睇到「${found.q}」嘅消息（見「啱啱睇到嘅真實消息」），忍唔住想同佢講。講你嘅反應，唔好淨係報料。`;
-      const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, sentAt: special?.kind === 'night' ? special.at : 0, photoGen: photoGen && special?.kind !== 'night', photoCapped, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
+      const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, sentAt: special?.kind === 'night' || special?.back ? special.at : 0, photoGen: photoGen && special?.kind !== 'night' && special?.kind !== 'ping', photoCapped, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
       if (found?.searched && found.facts.length && res.count) tagSources(id, found.facts);
       startPhotos(id);
       stayAwake(st);
-      if (special?.kind === 'night') { if (res.count) markNight(st, special); store.saveChar(id); }
+      if (duePings && res.count && (mode !== 'proactive' || special?.kind === 'ping')) markPing(st, special, pingT);
+      if (special?.kind === 'ping') store.saveChar(id);
+      else if (special?.kind === 'night') { if (res.count) markNight(st, special); store.saveChar(id); }
       else if (special?.kind === 'date') { markDateSpecialDone(st, special); store.saveChar(id); }
       else if (special?.kind === 'play') {
         if (res.count) for (const mm of markPlayDone(c, st, special, { asked: res.asked, out: res.out })) addMemory(st, mm, uid8);
@@ -767,6 +775,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const up = upcomingDate(st);
       const dates = st.dates.filter((d) => d.status === 'done').slice().reverse();
       body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div>${liveDate(st) ? '<div class="s">約會緊</div>' : `<div class="acts"><button type="button" data-now="${esc(up.id)}">▶ 而家開始</button></div>`}</div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
+      const calls = openPings(st).filter((p) => p.at > Date.now());
+      if (calls.length) body += `<h3>佢應承咗搵你</h3>${calls.map((p) => `<div class="card"><div class="t">⏰ ${esc(mdLabel(hkNow(p.at).date))} ${esc(hkNow(p.at).time)}</div>${p.about ? `<div class="s">${esc(p.about)}</div>` : ''}<div class="acts"><button type="button" data-unping="${esc(p.id)}">唔使喇</button></div></div>`).join('')}<p class="note">閂咗 app 就冇通知，重要嘢記得自己校鬧鐘。</p>`;
       if (!liveDate(st)) {
         const ideas = st.stage === 'together' ? dateIdeas(c, st) : [];
         body += `<h3>即刻出街</h3><p class="note">唔跟時鐘：行完一段，撳「繼續約會」先去下一段，中間可以慢慢傾。</p>${ideas.length ? `<div class="ideas">${ideas.map((x, i) => `<button type="button" data-di="${i}">${esc(KIND_LABEL[x.kind])}：${esc(x.label)}${x.times ? `（${x.times} 次）` : ''}</button>`).join('')}</div>` : ''}<div class="field row"><input type="text" id="datePlace" maxlength="40" placeholder="去邊？例如：深水埗食糖水" aria-label="去邊"><button class="btn" type="button" id="dateGo">出發</button></div>`;
@@ -785,6 +795,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (tab === 'bond') bindBond(c, st);
     else {
       const body2 = $('#sheetBody');
+      body2.querySelectorAll('[data-unping]').forEach((b) => (b.onclick = () => { cancelPing(st, b.dataset.unping); store.saveChar(c.id); b.closest('.card').remove(); }));
       body2.querySelectorAll('[data-now]').forEach((b) => (b.onclick = () => goDate({ id: b.dataset.now })));
       body2.querySelectorAll('[data-di]').forEach((b) => (b.onclick = () => { const x = dateIdeas(c, st)[+b.dataset.di]; goDate({ place: x.place, activity: x.note, kind: x.kind, feast: x.feast }); }));
       body2.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = () => { payDebts(st, [b.dataset.paid]); store.saveChar(c.id); openBond('us'); }));
@@ -1546,7 +1557,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     setInterval(renderSwitcher, 5000);
     // 有待覆嘅角色：每分鐘睇吓佢醒咗未（本地檢查，唔使 Claude）
     setInterval(() => { if (expireStatus(store.user)) { store.saveUser(); renderStatus(); } if (!!backupDue() !== !!S.bkShown) renderBanner(); }, 60000);
-    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || dateDue(c, store.chars[c.id]) || nightDue(c, store.chars[c.id], store.msgs[c.id], store.user) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
+    setInterval(() => { for (const c of CHARACTERS) if (store.chars[c.id].pending || pingFor(c, store.chars[c.id]) || dateDue(c, store.chars[c.id]) || nightDue(c, store.chars[c.id], store.msgs[c.id], store.user) || specialDue(c, store.chars[c.id])) process(c.id, {}); }, 60000);
   }
   main();
 }

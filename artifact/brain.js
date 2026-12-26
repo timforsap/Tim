@@ -1,6 +1,6 @@
 // 瀏覽器版大腦：用 claude.ai 嘅 sample（你自己嘅 Claude 帳戶）即時生成回覆、每日生活、記憶摘要。
 import { CHAR_BY_ID } from './lib/characters.js';
-import { presence } from './lib/presence.js';
+import { presence, dayPlan } from './lib/presence.js';
 import { retrieve, addMemory, markRecalled, searchArchive, markOutdated, markFollowed, shortId } from './lib/memory.js';
 import { STEPS, fitPrompt, SOFT_BYTES, HARD_FALLBACK } from './lib/budget.js';
 import { personaBlock, dynamicBlock } from './lib/prompt.js';
@@ -20,6 +20,7 @@ import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureToge
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
 import { nightNotes } from './lib/night.js';
+import { pingNotes, applyPing, pingsAt, PING_FORMAT } from './lib/ping.js';
 import { selfieNotes } from './lib/selfie.js';
 import { pastCue } from './lib/past.js';
 import { newsNotes } from './lib/news.js';
@@ -75,6 +76,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   ${PEOPLE_FORMAT}
   ${BOND_FORMAT}
   ${PLAY_FORMAT}
+  ${PING_FORMAT}
   "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
   "affinity_delta": -3 至 3,
   "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "cues": "講到咩應該諗起", "feeling": "當時感受或者空", "source": "said|guess|", "core": false, "replaces": "取代嘅舊記憶 #編號或者空", "follow_up_date": "YYYY-MM-DD 或者空"}],
@@ -101,7 +103,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
   const prev = all.length > 1 ? all[all.length - 2] : null;
   const gapMs = mode === 'proactive' ? Date.now() - (lastAny?.ts || Date.now()) : prev ? Date.now() - prev.ts : null;
   const recentFull = all.slice(-WINDOW);
-  const allowLeave = leaveOnReadAllowed(c, st, store.user, mode, recentFull);
+  const allowLeave = !pingsAt(st).length && leaveOnReadAllowed(c, st, store.user, mode, recentFull);
   fadeConflict(ensureBond(st), store.user);
   const today = hkNow().date;
   const userQuery = recentFull.filter((m) => m.role === 'user').slice(-3).map((m) => m.text || '').join(' ');
@@ -138,6 +140,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'people', label: '佢生活入面嘅人', text: peopleNotes(ensurePeople(st), userQuery, today), cap: true },
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
       { key: 'night', label: '半夜', text: mode === 'proactive' ? '' : nightNotes(st), cap: true },
+      { key: 'ping', label: '應承幾點搵你', text: pingNotes(c, st, mode) },
       { key: 'news', label: '最新消息', text: newsNotes(st), cap: true },
       { key: 'selfie', label: '自拍', text: extra.photoCapped ? '' : selfieNotes(c, st, all) },
       { key: 'photocap', label: '相片額度', text: extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '' },
@@ -288,6 +291,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   for (const mm of Array.isArray(out.new_memories) ? out.new_memories : []) {
     if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5), keywords: str(mm.keywords), cues: str(mm.cues), feeling: str(mm.feeling), source: str(mm.source), core: mm.core === true, replaces: str(mm.replaces), follow_up_date: str(mm.follow_up_date) }, uid8);
   }
+  if (count) applyPing(st, out, now);
   for (const mm of applyDateOutput(st, out, store.user)) addMemory(st, mm, uid8);
   for (const mm of applyHumanOutput(st, out, store.user)) addMemory(st, mm, uid8);
   for (const mm of applyBondOutput(c, st, out, store.user, { msgs: all.slice(-80) })) addMemory(st, mm, uid8);
@@ -339,6 +343,7 @@ export async function lifeTick(store, charId) {
 ${personaBlock(c, { voice: false, stages: false })}
 
 今日係 ${hk.date}（星期${'日一二三四五六'[hk.dow]}）。上次更新：${st.life.lastTick ? new Date(st.life.lastTick).toISOString().slice(0, 10) : '開始'}。
+你今日原本嘅作息：${dayPlan(c)}。計劃、小事、日記都要夾呢個表（返邊更就係邊更）；overrides 淨係寫真係唔同嘅安排，唔好將返工時間寫成瞓覺。
 請生成：今日計劃、精力、2–3 件今日小事（可以涉及圈子嘅人）、會影響你得唔得閒嘅安排、每條故事線嘅推進（小步、合理；用戶俾過嘅建議要影響結果；張力高先可能完結）、如有完結就開一條新嘅（保持 3 條）、今日心情、一篇私人日記（第一身，80–160 字，有傾過就會提到用戶）。
 
 故事線：
