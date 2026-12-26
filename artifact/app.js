@@ -7,6 +7,7 @@ import { nightDue, markNight, stayAwake } from './lib/night.js';
 import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
 import { nearOn, nearInput, endNear } from './lib/nearby.js';
+import { stealOn } from './lib/steal.js';
 import { crowdNow } from './lib/crowd.js';
 import { heartBusy, heartDue, hurtList, dropHurt } from './lib/heart.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
@@ -387,7 +388,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function proactiveDue(c, st) {
     const p = presence(c, st);
-    if (p.status === 'asleep' || st.pending || st.conflict || heartBusy(st) || nearOn(st)) return false;
+    if (p.status === 'asleep' || st.pending || st.conflict || heartBusy(st) || nearOn(st) || stealOn(st)) return false;
     const msgs = store.msgs[c.id];
     const last = msgs[msgs.length - 1];
     const now = Date.now();
@@ -404,7 +405,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   // 儀式、生日、紀念日：喺時段內，app 開住就會出現
   function specialDue(c, st) {
     const p = presence(c, st);
-    if (p.status !== 'online' || st.pending || nearOn(st)) return null;
+    if (p.status !== 'online' || st.pending || nearOn(st) || stealOn(st)) return null;
     const msgs = store.msgs[c.id];
     if (!msgs.some((m) => m.role === 'user')) return null;
     const now = Date.now();
@@ -630,9 +631,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (hint) st.userHint = hint; // 只有呢個角色知道
     const p0 = presence(c, st);
     const near = m.type === 'text' ? nearInput(st, m.text, (p0.near || p0).status, now) : nearOn(st, now) ? nearInput(st, '', 'online', now) : '';
-    if (near === 'on') for (const x of CHARACTERS) if (x.id !== id && nearOn(store.chars[x.id])) { endNear(store.chars[x.id]); store.saveChar(x.id); } // 冇分身術
+    if (near === 'on' || near === 'steal') for (const x of CHARACTERS) if (x.id !== id && nearOn(store.chars[x.id])) { endNear(store.chars[x.id]); store.saveChar(x.id); } // 冇分身術
     schedulePending(c, st);
-    if (near === 'busy') st.pending = { mode: 'reply', dueAt: now + rand(3000, 8000) }; // 你已經到咗門口，唔會等半個鐘
+    if (near === 'busy' || near === 'steal') st.pending = { mode: 'reply', dueAt: now + (near === 'steal' ? rand(1200, 3000) : rand(3000, 8000)) }; // 你已經到咗門口，唔會等半個鐘
     store.saveChar(id);
     S.stick = true;
     S.fresh = 0;

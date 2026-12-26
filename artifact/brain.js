@@ -9,6 +9,7 @@ import { uid8 } from './store.js';
 import { tensionNotes, tensionState } from './lib/tension.js';
 import { sweetNotes } from './lib/sweet.js';
 import { nearNotes } from './lib/nearby.js';
+import { stealNotes, stealOn, stealState } from './lib/steal.js';
 import { heartNotes } from './lib/heart.js';
 import { dropLeak } from './lib/leak.js';
 import { crowdNotes } from './lib/crowd.js';
@@ -125,11 +126,12 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'dynamic', label: '而家、今日、摘要、記憶', text: dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive, stageOverride }) },
       { key: 'bond', label: '關係', text: bondNotes(c, ensureBond(st), store.user, mode), cap: true },
       { key: 'play', label: '章節、遊戲、拍拖', text: playNotes(c, st, card, mode, store.user) },
-      { key: 'tension', label: '氣氛', text: tensionNotes(c, st, { msgs, mode, card, user: store.user }) },
+      { key: 'tension', label: '氣氛', text: stealOn(st) ? '' : tensionNotes(c, st, { msgs, mode, card, user: store.user }) },
       { key: 'heart', label: '底線、認真傾', text: heartNotes(c, st, store.user, mode) },
-      { key: 'near', label: '喺埋一齊', text: nearNotes(st, pres, mode) },
+      { key: 'near', label: '喺埋一齊', text: stealOn(st) ? '' : nearNotes(st, pres, mode) },
+      { key: 'steal', label: '偷閒一分鐘', text: stealNotes(c, st, mode) },
       { key: 'glow', label: '餘韻', text: glowNotes(c, st, { msgs, mode, card, user: store.user }) },
-      { key: 'sweet', label: '撒嬌同情話', text: sweetNotes(c, st, { msgs, mode, card: card || extra.ask, seed: extra.seed || usedNote, user: store.user, busy: !!tensionState(c, st, { msgs, mode, card, user: store.user }) || !!glowState(c, st, { msgs, mode, card, user: store.user }) }) },
+      { key: 'sweet', label: '撒嬌同情話', text: sweetNotes(c, st, { msgs, mode, card: card || extra.ask, seed: extra.seed || usedNote, user: store.user, busy: !!stealState(st) || !!tensionState(c, st, { msgs, mode, card, user: store.user }) || !!glowState(c, st, { msgs, mode, card, user: store.user }) }) },
       { key: 'pastcue', label: '以前嘅事', text: mode === 'proactive' ? '' : pastCue(c, st, msgs) },
       { key: 'together', label: '約會同地方', text: togetherNotes(c, ensureTogether(st), store.user), cap: true },
       { key: 'human', label: '節日、忙碌、膠囊', text: humanNotes(c, ensureHuman(st), mode), cap: true },
