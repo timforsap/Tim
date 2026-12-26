@@ -763,7 +763,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       body += `<h3>下次約會</h3>${up ? `<div class="card"><div class="t">${esc(mdLabel(up.day))} ${esc(up.time)} · ${esc(up.place)}</div><div class="s">${esc(up.activity)}${up.outfit.chosen ? ' · 你幫佢揀咗衫' : ''}</div>${liveDate(st) ? '<div class="s">約會緊</div>' : `<div class="acts"><button type="button" data-now="${esc(up.id)}">▶ 而家開始</button></div>`}</div>` : '<div class="empty">未約。喺對話約佢出街就得（佢會按自己性格同時間表回應）。</div>'}`;
       if (!liveDate(st)) {
         const ideas = st.stage === 'together' ? dateIdeas(c, st) : [];
-        body += `<h3>即刻出街</h3><p class="note">唔跟時鐘：行完一段，撳「繼續約會」先去下一段，中間可以慢慢傾。</p>${ideas.length ? `<div class="ideas">${ideas.map((x, i) => `<button type="button" data-di="${i}">${esc(KIND_LABEL[x.kind])}：${esc(x.label)}</button>`).join('')}</div>` : ''}<div class="field row"><input type="text" id="datePlace" maxlength="40" placeholder="去邊？例如：深水埗食糖水" aria-label="去邊"><button class="btn" type="button" id="dateGo">出發</button></div>`;
+        body += `<h3>即刻出街</h3><p class="note">唔跟時鐘：行完一段，撳「繼續約會」先去下一段，中間可以慢慢傾。</p>${ideas.length ? `<div class="ideas">${ideas.map((x, i) => `<button type="button" data-di="${i}">${esc(KIND_LABEL[x.kind])}：${esc(x.label)}${x.times ? `（${x.times} 次）` : ''}</button>`).join('')}</div>` : ''}<div class="field row"><input type="text" id="datePlace" maxlength="40" placeholder="去邊？例如：深水埗食糖水" aria-label="去邊"><button class="btn" type="button" id="dateGo">出發</button></div>`;
       }
       const debts = openDebts(st);
       if (debts.length) body += `<h3>未找數</h3>${debts.map((x) => `<div class="card"><div class="t">${x.by === 'char' ? '佢欠你' : '你欠佢'}</div><div class="s">${esc(x.what)}（${esc(mdLabel(x.day))} ${esc(x.place)}）</div><div class="acts"><button type="button" data-paid="${esc(x.id)}">✅ 找清咗</button></div></div>`).join('')}`;
@@ -780,7 +780,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     else {
       const body2 = $('#sheetBody');
       body2.querySelectorAll('[data-now]').forEach((b) => (b.onclick = () => goDate({ id: b.dataset.now })));
-      body2.querySelectorAll('[data-di]').forEach((b) => (b.onclick = () => { const x = dateIdeas(c, st)[+b.dataset.di]; goDate({ place: x.place, activity: x.note, kind: x.kind }); }));
+      body2.querySelectorAll('[data-di]').forEach((b) => (b.onclick = () => { const x = dateIdeas(c, st)[+b.dataset.di]; goDate({ place: x.place, activity: x.note, kind: x.kind, feast: x.feast }); }));
       body2.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = () => { payDebts(st, [b.dataset.paid]); store.saveChar(c.id); openBond('us'); }));
       const go = body2.querySelector('#dateGo');
       if (go) go.onclick = () => { const place = body2.querySelector('#datePlace').value.trim(); if (place) goDate({ place }); };
