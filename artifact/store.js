@@ -3,9 +3,15 @@
 // 冇 db（例如未登入）就用記憶體，並顯示提示。
 import { CHARACTERS } from './lib/characters.js';
 import { hkNow } from './lib/time.js';
+import { pruneMemories } from './lib/memory.js';
 import { toPortable, parsePortable } from './lib/backup.js';
 
 export const CHUNK = 120;
+// 記憶：最新 150 條同狀態一份，舊啲嘅分 16 份（mem.<id>.<0–15>），唔會逼爆一份 doc
+export const HOT = 150;
+const BUCKETS = 16;
+const bucketOf = (id) => { let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h % BUCKETS; };
+const sigOf = (items) => JSON.stringify(items, (k, v) => (k === 'uses' ? undefined : v)); // 淨係「提過幾多次」變咗唔使重寫
 export const uid8 = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
 export function freshCharacter(c) {
@@ -47,12 +53,13 @@ export function freshCharacter(c) {
     events: [], // 你生活入面進行中嘅事
     lastConsolidated: 0, // 上次每週整理記憶
     msgCount: 0,
+    persona: c.persona || '', // 角色版本：同 characters.js 唔同 = 呢個角色換咗人
     settings: { displayName: c.name, callUser: '', traits: { clingy: 3, sass: 3, initiative: 3, openness: 3 }, realism: true, voice: false, spicy: false },
   };
 }
 
 export function freshUser() {
-  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true, photoCap: 0, photoStats: null, mishaps: true, fuzzyMemory: true, conflicts: 'mild' };
+  return { name: 'Hung', job: '喺中國銀行（香港）做 IT：有 OT、系統維護夜同 on-call', birthday: '', status: 'normal', statusSince: Date.now(), activeChar: CHARACTERS[0].id, photoGen: true, photoCap: 0, photoStats: null, mishaps: true, fuzzyMemory: true, webNews: true, news: null, conflicts: 'mild', debug: false, lastBackupAt: 0, backupSnooze: 0 };
 }
 
 // additive：補返新欄位，唔改舊數據
@@ -62,6 +69,8 @@ function migrateChar(c, cur) {
   out.settings = { ...base.settings, ...cur.settings, traits: { ...base.settings.traits, ...(cur.settings?.traits || {}) } };
   out.summary = { ...base.summary, ...cur.summary };
   out.life = { ...base.life, ...cur.life };
+  out.persona = cur.persona || ''; // 唔好用新角色版本蓋過：要靠佢偵測換咗人
+  out.unlockFloor ??= out.affinity; // 轉用階段解鎖：已經開咗嘅照保留
   return out;
 }
 
@@ -80,6 +89,11 @@ export class Store {
     this.queues = new Map();
     this.refs = {}; // charId -> 定妝照 { assetId, url, at }（獨立 doc：ref.<id>；相本身喺 assets）
     this.refCands = {}; // charId -> 今次生成嘅候選（唔存）
+    this.debug = {}; // charId -> 最近回覆嘅除錯紀錄（除錯模式先存：debug.<id>）
+    this.lastBudget = {}; // charId -> 上次回覆嘅提示大小（唔存）
+    this.lastPrompt = {}; // charId -> 上次完整提示（只喺呢個分頁）
+    this.personaStale = {}; // charId -> true：角色換咗人，舊數據等用戶備份同確認先清
+    this.cold = {}; // charId -> { ids: 已經搬去 mem.* 嘅記憶（搬咗唔會搬返）, saved／items: 每份上次成功寫入嘅內容 }
     this.journals = {}; // charId -> { 'YYYY-MM-DD': 日誌 }（每月一份 doc：journal.<id>.<YYYY-MM>）
   }
 
@@ -115,6 +129,7 @@ export class Store {
     const docs = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
     if (docs.profile) this.user = { ...freshUser(), ...clone(docs.profile) };
     for (const [k, v] of Object.entries(docs)) if (k.startsWith('ref.') && v?.assetId) this.refs[k.slice(4)] = clone(v);
+    for (const [k, v] of Object.entries(docs)) if (k.startsWith('debug.') && Array.isArray(v?.items)) this.debug[k.slice(6)] = clone(v.items);
     for (const [k, v] of Object.entries(docs)) {
       const m = /^journal\.([^.]+)\.\d{4}-\d{2}$/.exec(k);
       if (m && v?.items) Object.assign((this.journals[m[1]] ||= {}), clone(v.items));
@@ -126,6 +141,7 @@ export class Store {
         continue;
       }
       this.chars[c.id] = migrateChar(c, clone(st));
+      this.loadCold(c.id, docs);
       if (st.metAt === undefined) this.chars[c.id].metAt = docs[`msgs.${c.id}.0`]?.items?.[0]?.ts || Date.now(); // 舊數據：用第一個訊息做開始日
       const count = this.chars[c.id].msgCount || 0;
       const last = Math.max(0, Math.floor((count - 1) / CHUNK));
@@ -141,10 +157,56 @@ export class Store {
       for (let i = 0; i < first; i++) if (docs[`msgs.${c.id}.${i}`]?.items) older.push(...clone(docs[`msgs.${c.id}.${i}`].items));
       this.archive[c.id] = older;
     }
+    await this.checkPersona();
   }
 
-  startFresh(c, save = false) {
+  // 角色換咗人：未傾過就靜靜重新開始；傾過就等用戶備份同確認
+  async checkPersona() {
+    for (const c of CHARACTERS) {
+      const st = this.chars[c.id];
+      if (!c.persona || !st || st.persona === c.persona) { delete this.personaStale[c.id]; continue; }
+      const talked = this.archiveFor(c.id).some((m) => m.role === 'user');
+      if (talked) this.personaStale[c.id] = true;
+      else await this.resetChar(c.id);
+    }
+  }
+
+  // 清走一個角色嘅數據，重新開始。keep = true：保留設定（顯示名、性格底座、曖昧開關等）同定妝照
+  async resetChar(charId, { keep = false } = {}) {
+    const c = CHARACTERS.find((x) => x.id === charId);
+    const mine = (k) => k === 'char.' + charId || (!keep && k === 'ref.' + charId) || k === 'debug.' + charId || k.startsWith(`msgs.${charId}.`) || k.startsWith(`mem.${charId}.`) || k.startsWith(`journal.${charId}.`);
+    // 寫緊嘅等佢寫完先刪，唔係舊數據會補返落去
+    const running = [];
+    for (const [k, q] of [...this.queues]) if (mine(k)) { q.dirty = false; if (q.running) running.push(q.done); }
+    await Promise.all(running);
+    for (const k of [...this.queues.keys()]) if (mine(k)) this.queues.delete(k);
+    if (this.db) {
+      const docs = (await this.col().get()).docs.filter((d) => mine(d.id)).map((d) => ({ id: d.id, data: clone(d.data()) }));
+      const gone = [];
+      try {
+        for (const d of docs) { gone.push(d); await this.col().doc(d.id).delete(); }
+      } catch (e) {
+        // 刪到一半失敗：放返晒，寧願冇清都唔好得返一半
+        for (const d of gone) await this.col().doc(d.id).set(d.data).catch((x) => console.error('[restore]', d.id, x));
+        throw e;
+      }
+    }
+    const settings = keep ? clone(this.chars[charId].settings) : null;
+    if (!keep) delete this.refs[charId];
+    delete this.refCands[charId];
+    delete this.journals[charId];
+    delete this.cold[charId];
+    delete this.debug[charId];
+    delete this.lastBudget[charId];
+    delete this.lastPrompt[charId];
+    delete this.personaStale[charId];
+    this.archive[charId] = [];
+    this.startFresh(c, !!this.db, settings);
+  }
+
+  startFresh(c, save = false, settings = null) {
     const st = freshCharacter(c);
+    if (settings) st.settings = settings;
     const now = Date.now();
     this.chars[c.id] = st;
     this.msgs[c.id] = [];
@@ -167,7 +229,7 @@ export class Store {
   }
 
   // ── 寫入：每份 doc 一次一個寫，合併連續更新 ──
-  write(docId, makeBody) {
+  write(docId, makeBody, onSaved = null) {
     if (!this.db) return Promise.resolve();
     let q = this.queues.get(docId);
     if (!q) {
@@ -175,6 +237,7 @@ export class Store {
       this.queues.set(docId, q);
     }
     q.make = makeBody;
+    q.onSaved = onSaved;
     q.dirty = true;
     if (q.running) return Promise.resolve();
     const run = async () => {
@@ -182,7 +245,9 @@ export class Store {
       while (q.dirty) {
         q.dirty = false;
         try {
-          await this.col().doc(docId).set(q.make());
+          const body = q.make();
+          await this.col().doc(docId).set(body);
+          q.onSaved?.(body);
         } catch (e) {
           console.error('[save]', docId, e);
           this.onError?.(e);
@@ -195,7 +260,7 @@ export class Store {
       }
       q.running = false;
     };
-    return run();
+    return (q.done = run());
   }
 
   journalsFor(charId) {
@@ -207,6 +272,30 @@ export class Store {
     j[entry.date] = entry;
     const month = entry.date.slice(0, 7);
     return this.write(`journal.${charId}.${month}`, () => ({ items: Object.fromEntries(Object.entries(j).filter(([d]) => d.startsWith(month))) }));
+  }
+
+  debugFor(charId) {
+    return (this.debug[charId] ||= []);
+  }
+
+  saveDebug(charId, entry) {
+    const list = this.debugFor(charId);
+    list.push(entry);
+    if (list.length > 15) list.splice(0, list.length - 15);
+    return this.write('debug.' + charId, () => {
+      // doc 上限 256 KiB：太大就由最舊開始掉
+      let items = clone(this.debugFor(charId));
+      while (items.length > 1 && JSON.stringify(items).length > 180000) items.shift();
+      return { items };
+    });
+  }
+
+  async clearDebug() {
+    for (const id of Object.keys(this.debug)) {
+      this.debug[id] = [];
+      this.queues.delete('debug.' + id);
+      if (this.db) await this.col().doc('debug.' + id).delete().catch(() => {});
+    }
   }
 
   setRef(charId, ref) {
@@ -250,12 +339,75 @@ export class Store {
   }
 
   saveChar(charId) {
+    const cold = this.shiftCold(charId);
+    for (let b = 0; b < BUCKETS; b++) {
+      if (sigOf(this.bucket(charId, b)) === (cold.saved[b] ?? '[]')) continue;
+      this.write(`mem.${charId}.${b}`, () => ({ items: clone(this.bucket(charId, b)) }), (body) => {
+        cold.saved[b] = sigOf(body.items);
+        cold.items[b] = new Map(body.items.map((m) => [m.id, sigOf(m)]));
+        if (cold.again && this.cold[charId] === cold) this.writeChar(charId); // 搬妥咗，狀態嗰份先放手
+      });
+    }
+    return this.writeChar(charId);
+  }
+
+  // ── 舊記憶分開放 ──
+  coldOf(charId) {
+    return (this.cold[charId] ||= { ids: new Set(), saved: {}, items: {}, again: false });
+  }
+
+  bucket(charId, b) {
+    const { ids } = this.coldOf(charId);
+    return (this.chars[charId]?.memories || []).filter((m) => ids.has(m.id) && bucketOf(m.id) === b);
+  }
+
+  shiftCold(charId) {
+    const st = this.chars[charId];
+    const cold = this.coldOf(charId);
+    st.memories = pruneMemories(st.memories);
+    const hot = st.memories.filter((m) => !cold.ids.has(m.id));
+    for (const m of hot.slice(0, Math.max(0, hot.length - HOT))) cold.ids.add(m.id);
+    return cold;
+  }
+
+  loadCold(charId, docs) {
+    const cold = this.coldOf(charId);
+    const st = this.chars[charId];
+    const byId = new Map(st.memories.map((m) => [m.id, m]));
+    let any = false;
+    for (let b = 0; b < BUCKETS; b++) {
+      const items = clone(docs[`mem.${charId}.${b}`]?.items || []);
+      if (!items.length) continue;
+      any = true;
+      cold.saved[b] = sigOf(items);
+      cold.items[b] = new Map(items.map((m) => [m.id, sigOf(m)]));
+      for (const m of items) {
+        cold.ids.add(m.id);
+        const now = byId.get(m.id); // 兩邊都有（搬到一半熄咗）：攞新嗰個
+        if (!now || (m.updated || 0) > (now.updated || 0)) byId.set(m.id, m);
+      }
+    }
+    if (any) st.memories = [...byId.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  }
+
+  // 已經搬走但未確認寫妥（或者改過未寫）嘅記憶
+  unsaved(charId) {
+    const { ids, items } = this.coldOf(charId);
+    return this.chars[charId].memories.filter((m) => ids.has(m.id) && items[bucketOf(m.id)]?.get(m.id) !== sigOf(m));
+  }
+
+  writeChar(charId) {
+    const cold = this.coldOf(charId);
+    // 一次過搬好多（舊資料升級、還原備份）：等記憶寫妥大半先寫狀態，唔好逼爆一份 doc
+    if (this.db && this.unsaved(charId).length > HOT) { cold.again = true; return Promise.resolve(); }
     return this.write('char.' + charId, () => {
-      const st = clone(this.chars[charId]);
+      // 未確認寫妥嗰啲照留喺度，唔會漏
+      const left = new Set(this.unsaved(charId).map((m) => m.id));
+      cold.again = left.size > 0;
+      const st = clone({ ...this.chars[charId], memories: this.chars[charId].memories.filter((m) => !cold.ids.has(m.id) || left.has(m.id)) });
       st.life.diary = st.life.diary.slice(-30);
       st.life.resolved = st.life.resolved.slice(-20);
       st.insideJokes = st.insideJokes.slice(-40);
-      st.memories = st.memories.slice(-400);
       return st;
     });
   }
@@ -305,6 +457,7 @@ export class Store {
       const msgs = x.messages.map((m, i) => ({ ...m, id: m.id || uid8(), n: i }));
       st.msgCount = msgs.length;
       this.chars[c.id] = st;
+      this.coldOf(c.id).ids = new Set();
       this.msgs[c.id] = msgs;
       this.archive[c.id] = [];
       this.firstChunk[c.id] = 0;
@@ -313,6 +466,7 @@ export class Store {
       for (let i = 0; i < chunks; i++) this.write(`msgs.${c.id}.${i}`, () => ({ items: msgs.slice(i * CHUNK, (i + 1) * CHUNK) }));
       for (const e of Object.values(x.journals || {})) if (e?.date && e.text) this.saveJournal(c.id, e);
     }
+    await this.checkPersona();
     return Object.keys(data.characters).length;
   }
 
