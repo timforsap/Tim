@@ -331,19 +331,19 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if ($('#dateNext').textContent !== label) $('#dateNext').textContent = label;
     $('#dateNext').disabled = label === '等佢…';
   }
-  function dateBlock(c, st) {
+  function dateBlock(c, st, planned = false) {
     if (store.personaStale[c.id]) return '佢仲未準備好。';
     if (heartBusy(st)) return '佢有嘢想同你認真傾，傾掂咗先出街啦。';
     if (st.conflict) return '你哋拗緊交，傾返掂先啦。';
     if (presence(c, st).status === 'asleep') return '佢瞓咗，醒咗先。';
     if (st.pending || S.busy.has(c.id)) return '佢仲有嘢未覆你，等陣先。';
-    if ((STAGES[ensureBond(st).stage]?.rank || 0) < 1) return '你哋仲係啱識，傾熟啲先約得出。';
+    if (!planned && (STAGES[ensureBond(st).stage]?.rank || 0) < 1) return '你哋仲係啱識，傾熟啲先約得出。';
     return '';
   }
   function goDate(x) {
     const c = CHAR_BY_ID[S.active];
     const st = ensureTogether(store.chars[c.id]);
-    const why = dateBlock(c, st);
+    const why = dateBlock(c, st, !!x.id && st.dates.some((d) => d.id === x.id && d.status === 'planned')); // 佢應承咗嘅就一定去得
     if (why) return openSheet('出街', `<p class="note">${esc(why)}</p>`);
     const p = presence(c, st);
     endNear(st); // 開正式約會
