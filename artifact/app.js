@@ -6,6 +6,7 @@ import { Store, uid8 } from './store.js';
 import { nightDue, markNight, stayAwake } from './lib/night.js';
 import { pingDue, pingsAt, pingLive, markPing, tryPing, wakeForPing, openPings, cancelPing } from './lib/ping.js';
 import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
+import { userAge, ageOf, heightOf } from './lib/body.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, maybeSeason, maybeStale, getSample } from './brain.js';
 import { nearOn, nearInput, endNear } from './lib/nearby.js';
 import { stealOn } from './lib/steal.js';
@@ -1236,6 +1237,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
       <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
       <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
+      <div class="field"><label for="uAge">年紀（可選，18 或以上）</label><input type="number" inputmode="numeric" id="uAge" min="18" max="99" value="${userAge(u) || ''}"></div>
+      <div class="field"><label for="uHeight">身高 cm（可選，約會情節會用到）</label><input type="number" inputmode="numeric" id="uHeight" min="120" max="220" value="${heightOf(u.height) || ''}"></div>
       <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>
       <h3>似真人（六個角色共用，即時生效）</h3>
       <label class="toggle"><span>約會小意外<small>約會有時會遲到、排長龍、轉 plan B，間中前一晚要改期（佢會自己補返）。</small></span><input type="checkbox" id="setMishaps" ${u.mishaps !== false ? 'checked' : ''}></label>
@@ -1319,7 +1322,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       const n = body.querySelector('#uName').value.trim();
       if (n) u.name = n.slice(0, 30);
       u.job = body.querySelector('#uJob').value.slice(0, 200);
+      const age = ageOf(body.querySelector('#uAge').value);
+      if (age !== userAge(u)) { u.age = age; u.ageAt = Date.now(); }
       u.birthday = body.querySelector('#uBday').value.slice(0, 20);
+      u.height = heightOf(body.querySelector('#uHeight').value);
       store.saveUser();
       e.target.textContent = '已儲存 ✓';
     };
