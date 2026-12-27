@@ -415,6 +415,7 @@ export class Store {
   saveMessages(charId, changed) {
     const chunks = new Set(changed.map((m) => Math.floor(m.n / CHUNK)));
     for (const i of chunks) {
+      if (i < (this.firstChunk[charId] || 0)) continue; // 未載入嗰份唔准寫，否則會冚走舊對話
       this.write(`msgs.${charId}.${i}`, () => ({ items: this.msgs[charId].filter((m) => Math.floor(m.n / CHUNK) === i) }));
     }
   }

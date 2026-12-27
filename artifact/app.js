@@ -727,7 +727,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const T = [['photos', '相片'], ['byme', '你幫佢影'], ['life', '佢嘅生活']];
     const tabs = tabsHTML(T, tab);
     let body = '';
-    const herPhotos = visible(c.id).filter((m) => m.type === 'photo' && m.role === 'char' && !m.photo?.throwback);
+    const herPhotos = store.archiveFor(c.id).filter((m) => m.deliverAt <= Date.now() && m.type === 'photo' && m.role === 'char' && !m.photo?.throwback);
     const monthOf = (m) => { const d = hkNow(m.deliverAt).date; return `${d.slice(0, 4)} 年 ${+d.slice(5, 7)} 月`; };
     const cell = (p) => `<div data-pid="${p.id}">${charPhotoHTML(p, { album: true })}<div class="cap">${esc(p.text)}</div><div class="when">${esc(fmtDay(p.deliverAt))}</div></div>`;
     const byMonth = (list) => {
@@ -1137,9 +1137,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       : `<p class="note">${hits.length} 句${hits.length > 60 ? '，顯示最近 60 句' : ''}，撳一句跳返去。</p>` + hits.slice(0, 60).map((m) => `<button type="button" class="card hit" data-go="${m.id}"><span class="s">${m.role === 'user' ? '你' : esc(name)} · ${esc(fmtDay(m.deliverAt))} ${fmtTime(m.deliverAt)}</span><span class="hittext">${m.type === 'photo' ? '📷 ' : ''}${mark((m.text || '').toLowerCase().includes(q.trim().toLowerCase()) ? m.text : m.photoDesc || '')}</span></button>`).join('');
     out.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => jumpTo(id, b.dataset.go)));
   }
-  async function jumpTo(id, mid) {
-    // 太舊嘅未載入：逐份載返
+  // 太舊嘅未載入：逐份載返
+  async function ensureLoaded(id, mid) {
     while (!store.msgs[id].some((m) => m.id === mid) && store.firstChunk[id] > 0) if (!(await store.loadOlder(id))) break;
+    return store.msgs[id].find((m) => m.id === mid) || null;
+  }
+  async function jumpTo(id, mid) {
+    await ensureLoaded(id, mid);
     if (S.active !== id) return;
     closeSheet();
     S.stick = false;
@@ -1474,8 +1478,22 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     });
     const sheetPhoto = (e) => {
       const img = e.target.closest('.grid .photo img, .refnow img');
-      if (img) openViewer(img.src, store.msgs[S.active].find((x) => x.id === img.closest('[data-pid]')?.dataset.pid));
-      return !!img;
+      if (!img) return;
+      const id = S.active;
+      const pid = img.closest('[data-pid]')?.dataset.pid;
+      const had = store.msgs[id].find((x) => x.id === pid);
+      if (had || !pid) { openViewer(img.src, had); return true; }
+      // 舊相：載返嗰段對話先，讚同重畫先存得返
+      const box = $('#messages');
+      const h = box.scrollHeight;
+      const top = box.scrollTop;
+      ensureLoaded(id, pid).catch((err) => (console.warn('[older]', err), null)).then((m) => {
+        if (S.active !== id) return;
+        renderMessages(true);
+        if (!S.stick) box.scrollTop = top + box.scrollHeight - h;
+        openViewer(img.src, m);
+      });
+      return true;
     };
     const sheet = $('#sheetBody');
     let hold;
