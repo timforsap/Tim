@@ -333,7 +333,7 @@ export async function lifeTick(store, charId) {
   const st = store.chars[charId];
   const hk = hkNow();
   const active = st.life.threads.filter((t) => t.status === 'active');
-  const recent = store.msgs[charId].slice(-30).map((m) => `${m.role === 'user' ? '用戶' : c.name}：${m.text || m.photoDesc || ''}`).join('\n');
+  const recent = store.msgs[charId].slice(-30).map((m) => `[${hkNow(m.ts).date.slice(5)} ${hkNow(m.ts).time}] ${m.role === 'user' ? '用戶' : c.name}：${m.text || m.photoDesc || ''}`).join('\n');
   const low = advanceLowPoint(c, st, hk);
   if (low?.ended) addMemory(st, { text: `我早排「${low.ended.title}」，而家好返`, category: 'my_life', importance: 3 }, uid8);
   if (low?.started) addMemory(st, { text: `我開始「${low.started.title}」：${low.started.desc}`, category: 'my_life', importance: 3 }, uid8);
@@ -345,8 +345,9 @@ export async function lifeTick(store, charId) {
   const prompt = `你係以下角色。真實時間過咗，你嘅生活繼續行。
 ${personaBlock(c, { voice: false, stages: false })}
 
-今日係 ${hk.date}（星期${'日一二三四五六'[hk.dow]}）。上次更新：${st.life.lastTick ? new Date(st.life.lastTick).toISOString().slice(0, 10) : '開始'}。
-你今日原本嘅作息：${dayPlan(c)}。計劃、小事、日記都要夾呢個表（返邊更就係邊更）；overrides 淨係寫真係唔同嘅安排，唔好將返工時間寫成瞓覺。
+而家係 ${hk.date}（星期${'日一二三四五六'[hk.dow]}）${hk.time}。上次更新：${st.life.lastTick ? new Date(st.life.lastTick).toISOString().slice(0, 10) : '開始'}。
+你今日原本嘅作息：${dayPlan(c)}。計劃、小事、日記都要夾呢個表（返邊更就係邊更）；overrides 淨係寫真係唔同嘅安排，唔好將返工時間寫成瞓覺，夜更後要瞓返。聽日作息：${dayPlan(c, Date.now() + 86400000)}。
+睇清楚對話嘅時間：已經發生咗、踢完、食咗嘅事唔好寫成今日計劃；計劃入面有鐘數就寫明係今日定聽日凌晨。
 請生成：今日計劃、精力、2–3 件今日小事（可以涉及圈子嘅人）、會影響你得唔得閒嘅安排、每條故事線嘅推進（小步、合理；用戶俾過嘅建議要影響結果；張力高先可能完結）、如有完結就開一條新嘅（保持 3 條）、今日心情、一篇私人日記（第一身，80–160 字，有傾過就會提到用戶）。
 
 故事線：
