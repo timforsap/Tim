@@ -55,23 +55,22 @@ function b64ToBlob(b64, type = 'image/jpeg') {
   return new Blob([u], { type });
 }
 
-// 縮細做參考相（data URI）：連接器每次輸入上限 1 MiB。src = Blob 或者 /_blob/ 網址（同源，canvas 讀得返）
-export async function toDataUri(src, max = 640, q = 0.86) {
-  let img;
-  if (src instanceof Blob) img = await createImageBitmap(src);
-  else {
-    img = new Image();
-    img.src = src;
-    await img.decode();
-  }
-  const w = img.width || img.naturalWidth, h = img.height || img.naturalHeight;
-  const k = Math.min(1, max / Math.max(w, h));
+// 參考相淨係畀塊面：剪出嚟縮細，放喺空白底中間。成張畀，模型會連構圖、頭位、手臂都照抄（張張一樣角度）。
+// 定妝照係大頭相（refPrompt），塊面一定喺上半部中間。
+export async function faceCard(src) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const [cw, ch] = [w * 0.66, h * 0.6];
+  const k = 300 / Math.max(cw, ch);
   const cv = document.createElement('canvas');
-  cv.width = Math.round(w * k);
-  cv.height = Math.round(h * k);
-  cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-  img.close?.();
-  return cv.toDataURL('image/jpeg', q);
+  cv.width = cv.height = 640;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#ececec';
+  g.fillRect(0, 0, 640, 640);
+  g.drawImage(img, w * 0.12, 0, cw, ch, (640 - cw * k) / 2, (640 - ch * k) / 2, cw * k, ch * k);
+  return cv.toDataURL('image/jpeg', 0.92);
 }
 
 // 定妝照只存 asset id（db 唔放相）；用嗰陣先由 asset 讀返、縮細，留喺記憶體
@@ -79,7 +78,7 @@ const refCache = new Map(); // assetId -> data URI
 async function refDataUri(store, cid) {
   const r = store.refs[cid];
   if (!r?.assetId) return null;
-  if (!refCache.has(r.assetId)) refCache.set(r.assetId, await toDataUri(r.url || '/_blob/' + r.assetId));
+  if (!refCache.has(r.assetId)) refCache.set(r.assetId, await faceCard(r.url || '/_blob/' + r.assetId));
   return refCache.get(r.assetId);
 }
 
@@ -133,7 +132,7 @@ export async function generateCharPhoto(store, c, m) {
     const recent = (store.msgs[c.id] || []).filter((x) => x !== m && x.photo?.shot).map((x) => x.photo.shot);
     m.photo.shot = pickShot(m.photo, m.photo.shot ? [...recent, m.photo.shot] : recent);
   }
-  const prompt = promptWithAvoid(buildImagePrompt(c, m.photo, { withRef: !!ref }));
+  const prompt = promptWithAvoid(buildImagePrompt(c, m.photo, { withRef: !!ref, card: true }));
   const { blob, model } = await runChain(prompt, ref, (pred) => {
     m.photo.pred = { ...pred, at: Date.now() };
     store.saveMessages(c.id, [m]);
@@ -177,7 +176,7 @@ export async function generateRefCandidates(store, c, n = 1) {
     store.addPhotoCost(modelPrice(r.value.model), { ref: true });
     const up = await store.uploadPhoto(r.value.blob);
     if (!up) throw new Error('存唔到相（呢個畫面冇儲存空間）');
-    items.push({ ...up, small: await toDataUri(r.value.blob) });
+    items.push(up);
   }
   if (!items.length) {
     const e = results.find((r) => r.status === 'rejected')?.reason;
@@ -190,7 +189,6 @@ export async function generateRefCandidates(store, c, n = 1) {
 export function pickRef(store, cid, i) {
   const it = store.refCands[cid]?.[i];
   if (!it) return false;
-  refCache.set(it.assetId, it.small);
   store.setRef(cid, { url: it.url, assetId: it.assetId, at: Date.now() });
   return true;
 }
