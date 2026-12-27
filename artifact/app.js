@@ -6,7 +6,7 @@ import { Store, uid8 } from './store.js';
 import { nightDue, markNight, stayAwake } from './lib/night.js';
 import { pingDue, pingsAt, pingLive, markPing, tryPing, wakeForPing, openPings, cancelPing } from './lib/ping.js';
 import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
-import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, getSample } from './brain.js';
+import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, maybeSeason, maybeStale, getSample } from './brain.js';
 import { nearOn, nearInput, endNear } from './lib/nearby.js';
 import { stealOn } from './lib/steal.js';
 import { crowdNow } from './lib/crowd.js';
@@ -604,6 +604,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       upkeepAt[id] = Date.now();
       try { await maybeJournal(store, id); } catch (e) { console.warn('[journal]', e); }
       try { await maybeConsolidate(store, id); } catch (e) { console.warn('[consolidate]', e); }
+      try { await maybeSeason(store, id); } catch (e) { console.warn('[season]', e); }
+      try { await maybeStale(store, id); } catch (e) { console.warn('[stale]', e); }
     })().finally(() => { delete upkeepRun[id]; });
     return upkeepRun[id];
   }
@@ -749,6 +751,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       body += `<h3>進行中嘅事</h3>${L.threads.filter((t) => t.status === 'active').map((t) => `<div class="card"><div class="t">${esc(t.title)}</div><div class="bar"><i style="width:${t.progress * 10}%"></i></div><div class="s">${esc(t.log[t.log.length - 1])}</div></div>`).join('')}`;
       if (L.resolved.length) body += `<h3>佢嘅人生時間線</h3><div class="timeline">${L.resolved.slice().reverse().map((t) => `<div class="card"><div class="t">${esc(t.title)} <span class="s">${esc(t.date)}</span></div><div class="s">${esc(t.outcome)}</div>${t.advice ? `<div class="s you">💬 你話過：${esc(t.advice)}</div>` : ''}</div>`).join('')}</div>`;
       if (st.busy) body = `<div class="card low"><div class="t">⏳ 佢呢排好忙：${esc(st.busy.title)}</div><div class="s">第 ${st.busy.day}/${st.busy.days} 日</div></div>` + body;
+      const played = st.season?.scenes.filter((x) => x.at && x.story) || [];
+      if (st.season) body += `<h3>📖 第 ${st.season.no} 季：${esc(st.season.title)}</h3>${played.length ? `<div class="timeline">${played.slice().reverse().map((x) => `<div class="card"><div class="t">${esc(x.story)}</div><div class="s">${esc(fmtDay(x.at))}</div>${x.choice ? `<div class="s you">💬 你幫佢決定：${esc(x.choice)}</div>` : ''}</div>`).join('')}</div>` : '<div class="empty">就快開始。唔使做啲咩，佢會自己同你講。</div>'}${(st.seasonLog || []).slice().reverse().map((x) => `<div class="card"><div class="t">第 ${x.no} 季：${esc(x.title)}</div>${x.log.map((l) => `<div class="s">· ${esc(l)}</div>`).join('')}</div>`).join('')}`;
       body += `<h3>佢嘅圈子</h3><div class="circle">${c.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div>${crowdNow(c, st, p.name) ? `<div class="s you">💞 你哋一齊之後：${esc(crowdNow(c, st, p.name))}</div>` : ''}</div>`).join('')}</div>`;
       const secrets = st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean);
       if (secrets.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;

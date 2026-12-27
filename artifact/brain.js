@@ -15,11 +15,13 @@ import { dropLeak } from './lib/leak.js';
 import { crowdNotes } from './lib/crowd.js';
 import { glowNotes, glowState } from './lib/glow.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
-import { hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
+import { upcomingFestivals, hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
 import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
 import { nightNotes } from './lib/night.js';
+import { seasonDue, seasonPrompt, applySeason, seasonNotes } from './lib/season.js';
+import { staleDue, stalePrompt, applyStale, staleNotes, addJoke } from './lib/stale.js';
 import { pingNotes, applyPing, pingsAt, PING_FORMAT } from './lib/ping.js';
 import { selfieNotes } from './lib/selfie.js';
 import { pastCue } from './lib/past.js';
@@ -140,6 +142,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'people', label: '佢生活入面嘅人', text: peopleNotes(ensurePeople(st), userQuery, today), cap: true },
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
       { key: 'night', label: '半夜', text: mode === 'proactive' ? '' : nightNotes(st), cap: true },
+      { key: 'stale', label: '講得太密', text: staleNotes(st, all) },
       { key: 'ping', label: '應承幾點搵你', text: pingNotes(c, st, mode) },
       { key: 'news', label: '最新消息', text: newsNotes(st), cap: true },
       { key: 'selfie', label: '自拍', text: extra.photoCapped ? '' : selfieNotes(c, st, all) },
@@ -309,7 +312,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   }
   const si = Number(out.revealed_secret_index);
   if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && atLeast(st, c.inner.secrets[si].minAffinity)) st.revealedSecrets.push(si);
-  if (out.inside_joke) st.insideJokes.push(str(out.inside_joke));
+  if (out.inside_joke) st.insideJokes = addJoke(st.insideJokes, out.inside_joke);
   if (mode === 'proactive') st.lastProactiveAt = now;
   if (leave) {
     // 已讀不回：隔一陣先返嚟講
@@ -350,6 +353,7 @@ ${personaBlock(c, { voice: false, stages: false })}
 ${active.map((t) => `- 「${t.title}」進度 ${t.progress}/10 張力 ${t.tension}/10：${t.log.slice(-4).join(' → ')}${t.userAdvice.length ? `｜用戶建議：${t.userAdvice.slice(-3).join('；')}` : ''}`).join('\n')}
 ${canonNotes(ensurePlay(st))}
 ${crowdNotes(c, st)}
+${seasonNotes(st)}
 ${st.canon.length || st.chapter ? '今日計劃、小事同故事線唔可以同上面打交：已經有結果嘅事唔好重開，進行中嘅大事唔好另外開一條故事線、唔好寫到有結果。如果你返工地方或者做嘅嘢變咗，用 overrides 寫返今日真實行程（例如喺自己新舖開工）。' : ''}
 上次心情：${st.mood.label}（${st.mood.cause}）
 ${low ? `你嘅狀態：${low.text}\n` : ''}${busyText ? `${busyText}\n` : ''}${occ ? `${occ}\n` : ''}最近同用戶傾過（節錄）：
@@ -496,4 +500,52 @@ ${CONSOLIDATE_FORMAT}${growthInstruction(c, st) ? '\n（另加 "growth": ""）' 
   if (g) addMemory(st, { text: g.text, category: 'my_life', importance: 4 }, uid8);
   store.saveChar(charId);
   return res;
+}
+
+// ── 每月新一季：按你哋真係傾過嘅嘢寫（lib/season.js） ──
+export async function maybeSeason(store, charId) {
+  const st = ensurePlay(ensureBond(store.chars[charId]));
+  const all = store.archiveFor(charId);
+  if (!seasonDue(CHAR_BY_ID[charId], st, all)) return null;
+  const sample = await getSample();
+  if (!sample) return null;
+  const c = CHAR_BY_ID[charId];
+  const today = hkNow();
+  const days = Object.values(store.journalsFor(charId)).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-14);
+  const fest = upcomingFestivals(c, today, 28).map((x) => `${x.day} ${x.f.name}`);
+  const dates = (ensureTogether(st).dates || []).filter((d) => d.status === 'planned').map((d) => `${d.day} ${d.time} ${d.place}`);
+  const promises = st.userPromises.filter((p) => p.status === 'open').slice(-8).map((p) => p.text + (p.due ? `（${p.due}）` : ''));
+  const mems = (st.memories || []).filter((m) => !m.outdated && (m.importance || 0) >= 3).slice(-40).map((m) => str(m.text).slice(0, 100));
+  const list = (t, l) => (l.length ? `\n# ${t}\n${l.map((x) => `- ${x}`).join('\n')}\n` : '');
+  const ctx = `${personaBlock(c, { voice: false, stages: false })}
+
+# 你哋而家
+關係：${BOND_STAGES[st.stage]?.label || ''}
+我哋之間：${st.summary.us || '—'}
+關於用戶：${st.summary.aboutUser || '—'}
+最近生活：${st.summary.recentLife || '—'}
+${list('你哋嘅笑話', st.insideJokes.slice(-12))}${list('重要記憶', mems)}${list('最近日誌', days.map((j) => `${j.date}：${str(j.text).slice(0, 200)}`))}${list('進行中嘅故事線（唔好寫到有結果）', st.life.threads.filter((t) => t.status !== 'resolved').map((t) => `${t.title}：${str(t.log.at(-1))}`))}${list('未發生嘅約會同承諾（唔好寫成已經發生）', [...dates, ...promises])}${list('就嚟到嘅日子', fest)}
+${canonNotes(st)}
+${crowdNotes(c, st)}
+${seasonNotes(st)}`;
+  let out = null;
+  try { out = await sample.json(seasonPrompt(c, st, ctx), { cache: false, modelTier: 'default' }); } catch (e) { st.seasonTry = Date.now(); store.saveChar(charId); throw e; }
+  const s = applySeason(c, st, out);
+  store.saveChar(charId);
+  return s;
+}
+
+// ── 口頭禪防悶：隔幾日睇返自己講得最密嘅嘢（lib/stale.js） ──
+export async function maybeStale(store, charId) {
+  const st = store.chars[charId];
+  const all = store.archiveFor(charId);
+  if (!staleDue(st, all)) return null;
+  const sample = await getSample();
+  if (!sample) return null;
+  const c = CHAR_BY_ID[charId];
+  let out = null;
+  try { out = await sample.json(stalePrompt(c, st, all), { cache: false, modelTier: 'default' }); } catch (e) { applyStale(c, st, null, all, store.user); store.saveChar(charId); throw e; }
+  const r = applyStale(c, st, out, all, store.user);
+  store.saveChar(charId);
+  return r;
 }
