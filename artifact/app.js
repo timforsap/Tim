@@ -15,7 +15,8 @@ import { heartBusy, heartDue, hurtList, dropHurt } from './lib/heart.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
 import { budgetLabel } from './lib/budget.js';
-import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_IDEAS, PROJECT_KINDS, CONFLICT_MODES, startProject, checkTheory, settleUserPromise } from './lib/bond.js';
+import { ensureBond, dueBondSpecial, markBondDone, bondExtra, STAGES, PROJECT_IDEAS, PROJECT_KINDS, CONFLICT_MODES, startProject, checkTheory, settleUserPromise, tidyPromises } from './lib/bond.js';
+import { makeZip } from './zip.js';
 import { duePlay, markPlayDone, applyChoice, cardOpen, ensurePlay, gameStart, endTogether, GAMES } from './lib/play.js';
 import { atLeast } from './lib/unlock.js';
 import { addMemory, isCore, MEMORY_MAX } from './lib/memory.js';
@@ -172,6 +173,79 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       return { ok: true, msg: '已下載 ✓' };
     } catch (err) {
       return { ok: false, msg: err?.code === 'declined' ? '取消咗。' : err?.code === 'host_unavailable' ? '呢個 app 唔可以存檔，請用瀏覽器或者電腦開。' : '下載唔到：' + (err?.message || err?.code || '') };
+    }
+  }
+
+  // ── 下載相（備份檔唔包相，所以分開） ──
+  async function photoBytes(url) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return new Uint8Array(await r.arrayBuffer());
+    } catch (e) {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const cv = document.createElement('canvas');
+      cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+      cv.getContext('2d').drawImage(img, 0, 0);
+      const b = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.95));
+      return new Uint8Array(await b.arrayBuffer());
+    }
+  }
+  const extOf = (d) => (d[0] === 0x89 ? 'png' : d[0] === 0x52 && d[8] === 0x57 ? 'webp' : 'jpg');
+  function photoList(ids) {
+    const list = [];
+    for (const id of ids) {
+      const who = (store.chars[id].settings.displayName || CHAR_BY_ID[id].name).replace(/[\\/:*?"<>|]/g, '_');
+      const ref = store.refs[id];
+      if (ref?.assetId) list.push({ url: ref.url || '/_blob/' + ref.assetId, base: `${who}/定妝照`, at: ref.at });
+      for (const m of store.archiveFor(id)) {
+        if (m.role !== 'char' || m.type !== 'photo' || m.photo?.throwback || m.deliverAt > Date.now()) continue;
+        const url = m.photo?.url || (m.photo?.assetId && '/_blob/' + m.photo.assetId);
+        if (url) list.push({ url, base: `${who}/${hkNow(m.deliverAt).date}_${fmtTime(m.deliverAt).replace(/\D/g, '')}`, at: m.deliverAt });
+      }
+    }
+    return list;
+  }
+  async function savePhotos(ids, say) {
+    const dl = await claude.use('downloads');
+    if (!dl) return say('呢個畫面唔支援下載（試吓用電腦瀏覽器開）。');
+    const list = photoList(ids);
+    if (!list.length) return say('仲未有相。');
+    const files = [], used = {};
+    let bad = 0, done = 0;
+    for (let i = 0; i < list.length; i += 4) {
+      await Promise.all(list.slice(i, i + 4).map(async (p) => {
+        try { p.data = await photoBytes(p.url); } catch (e) { bad++; console.warn('[photo dl]', e); }
+        say(`準備緊 ${++done}/${list.length} 張…`);
+      }));
+    }
+    for (const p of list) {
+      if (!p.data) continue;
+      const n = (used[p.base] = (used[p.base] || 0) + 1);
+      files.push({ name: `${p.base}${n > 1 ? '_' + n : ''}.${extOf(p.data)}`, data: p.data, at: p.at });
+    }
+    if (!files.length) return say('啲相讀唔到，遲啲再試。');
+    const base = `pengyou-photos-${ids.length > 1 ? 'all' : ids[0]}-${hkNow().date}`;
+    const ok = `已下載 ${files.length} 張 ✓${bad ? `（有 ${bad} 張讀唔到）` : ''}`;
+    try {
+      await dl.save({ filename: base + '.zip', data: makeZip(files) });
+      say(ok);
+    } catch (err) {
+      if (err?.code === 'declined') return say('取消咗。');
+      if (err?.code === 'host_unavailable') return say('呢個 app 唔可以存檔，請用瀏覽器或者電腦開。');
+      // 唔收 zip 嘅畫面：改用一個網頁檔，啲相全部喺入面
+      console.warn('[photo zip]', err);
+      try {
+        const b64 = (d) => { let t = ''; for (let i = 0; i < d.length; i += 8190) t += btoa(String.fromCharCode(...d.subarray(i, i + 8190))); return t; };
+        const type = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+        const html = `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${base}</title><style>body{background:#14181d;color:#eee;font:16px sans-serif}img{max-width:100%;display:block;margin:0 0 24px}</style>${files.map((f) => `<p>${esc(f.name)}</p><img src="data:${type[f.name.split('.').pop()]};base64,${b64(f.data)}">`).join('')}`;
+        await dl.save({ filename: base + '.html', data: html });
+        say(ok + '（呢度唔收 zip，改咗做網頁檔）');
+      } catch (e2) {
+        say(e2?.code === 'declined' ? '取消咗。' : '下載唔到：' + (e2?.message || e2?.code || ''));
+      }
     }
   }
 
@@ -603,6 +677,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       try { await maybeSummarize(store, id); } catch (e) { console.warn('[summary]', e); }
       if (throttled) return;
       upkeepAt[id] = Date.now();
+      if (tidyPromises(store.chars[id])) store.saveChar(id);
       try { await maybeJournal(store, id); } catch (e) { console.warn('[journal]', e); }
       try { await maybeConsolidate(store, id); } catch (e) { console.warn('[consolidate]', e); }
       try { await maybeSeason(store, id); } catch (e) { console.warn('[season]', e); }
@@ -741,7 +816,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     };
     if (tab === 'photos') {
       body = herPhotos.length ? byMonth(herPhotos) : '<div class="empty">仲未有相。叫佢 send，或者等佢自己分享。</div>';
-      body += '<p class="note">撳開張相，下面可以話「好靚」「再影一張」「呢件衫正」，佢會記住你鍾意咩相。生成唔到嘅相以「相片描述」顯示。</p>';
+      body += '<p class="note">撳開張相，下面可以話「好靚」「再影一張」「呢件衫正」，佢會記住你鍾意咩相。生成唔到嘅相以「相片描述」顯示。</p>'
+        + '<h3>儲存</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" type="button" data-dlp="one">⬇︎ 下載佢全部相</button><button class="btn ghost" type="button" data-dlp="all">⬇︎ 下載六個人全部相</button></div><p class="note" id="dlpMsg" aria-live="polite">會變成一個 zip 檔，包埋定妝照。</p>';
     } else if (tab === 'byme') {
       const mine = herPhotos.filter((m) => m.photo?.byUser);
       body = mine.length ? byMonth(mine) : '<div class="empty">約會嗰陣「你幫佢影」嘅相會喺度。約佢出街先啦。</div>';
@@ -756,7 +832,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (st.season) body += `<h3>📖 第 ${st.season.no} 季：${esc(st.season.title)}</h3>${played.length ? `<div class="timeline">${played.slice().reverse().map((x) => `<div class="card"><div class="t">${esc(x.story)}</div><div class="s">${esc(fmtDay(x.at))}</div>${x.choice ? `<div class="s you">💬 你幫佢決定：${esc(x.choice)}</div>` : ''}</div>`).join('')}</div>` : '<div class="empty">就快開始。唔使做啲咩，佢會自己同你講。</div>'}${(st.seasonLog || []).slice().reverse().map((x) => `<div class="card"><div class="t">第 ${x.no} 季：${esc(x.title)}</div>${x.log.map((l) => `<div class="s">· ${esc(l)}</div>`).join('')}</div>`).join('')}`;
       body += `<h3>佢嘅圈子</h3><div class="circle">${c.circle.map((p) => `<div class="card"><div class="t">${esc(p.name)} <span class="s">${esc(p.relation)}</span></div><div class="s">${esc(p.note)}</div>${crowdNow(c, st, p.name) ? `<div class="s you">💞 你哋一齊之後：${esc(crowdNow(c, st, p.name))}</div>` : ''}</div>`).join('')}</div>`;
       const secrets = st.revealedSecrets.map((i) => c.inner.secrets[i]?.text).filter(Boolean);
-      if (secrets.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
+      const small = (st.open?.log || []).slice(-12).reverse();
+      if (secrets.length || small.length) body += `<h3>佢同你講過嘅心事</h3>${secrets.map((s) => `<div class="card">${esc(s)}</div>`).join('')}${small.map((x) => `<div class="card"><div>${esc(x.text)}</div><div class="s">${esc(fmtDay(x.at))}</div></div>`).join('')}`;
       const rits = ritualSummary(c, st, store.msgs[c.id].slice(-200));
       if (rits.length) body += `<h3>你哋嘅習慣</h3>${rits.map((r) => `<div class="card"><div class="t">${esc(r.title)} <span class="s">${esc(r.status)}${r.answered === false ? ' · 上次你冇回應' : ''}</span></div><div class="s">${esc(r.desc)}</div></div>`).join('')}`;
       if (st.insideJokes.length) body += `<h3>你哋嘅笑話</h3>${st.insideJokes.slice(-10).map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
@@ -764,6 +841,14 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }
     openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
+    const dlps = [...$('#sheetBody').querySelectorAll('[data-dlp]')];
+    dlps.forEach((b) => (b.onclick = async () => {
+      const out = $('#dlpMsg');
+      dlps.forEach((x) => (x.disabled = true));
+      try { await savePhotos(b.dataset.dlp === 'all' ? CHARACTERS.map((x) => x.id) : [c.id], (t) => (out.textContent = t)); }
+      catch (e) { console.warn('[photo dl]', e); out.textContent = '下載唔到，遲啲再試。'; }
+      finally { dlps.forEach((x) => (x.disabled = false)); }
+    }));
   }
 
   // ── ❤️ 關係：關係（階段、睇法、承諾、計劃）＋回憶（第一次、約會、地方…） ──
@@ -1006,7 +1091,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const donePr = st.userPromises.filter((p) => p.status !== 'open').slice(-5).reverse();
     if (prs.length || donePr.length) {
       h += `<h3>你應承過佢</h3>${prs.map((p) => `<div class="card promise" data-pr="${p.id}"><div>${esc(p.text)}${p.due ? ` <span class="s">${esc(p.due)}</span>` : ''}</div><div class="acts"><button type="button" data-res="kept">✓ 做咗</button><button type="button" data-res="dropped">✕ 唔做喇</button></div></div>`).join('')}`;
-      h += donePr.map((p) => `<div class="card dim"><div class="s">${p.status === 'kept' ? '✓' : p.status === 'broken' ? '✗' : '—'} ${esc(p.text)}</div></div>`).join('');
+      h += donePr.map((p) => `<div class="card dim"><div class="s">${p.status === 'kept' ? '✓' : p.status === 'broken' ? '✗' : '—'} ${esc(p.text)}${p.faded ? '（淡咗，佢唔會再追）' : ''}</div></div>`).join('');
     }
     const projs = st.projects.filter((p) => p.status === 'active');
     const doneP = st.projects.filter((p) => p.status === 'done').slice(-5).reverse();
@@ -1262,7 +1347,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <button class="btn ghost" id="dbgList" type="button">🔍 睇除錯紀錄</button>
       <h3>備份</h3>
       <p class="note">${u.lastBackupAt ? `上次備份：${esc(fmtDay(u.lastBackupAt))}` : '未備份過。'}每 30 日會提你一次。</p>
-      <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON 檔）。匯入會取代而家嘅數據；server 版匯出嘅檔都可以喺度匯入。</p>
+      <p class="note">下載六個角色嘅全部對話、記憶同設定（JSON 檔）。相唔包喺入面，請去 🖼️ 相簿最底下載。匯入會取代而家嘅數據；server 版匯出嘅檔都可以喺度匯入。</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" id="exportBtn" type="button">⬇︎ 匯出</button><button class="btn ghost" id="importBtn" type="button">⬆︎ 匯入</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>
       <p class="note" id="backupMsg"></p>`);
     openSheet(`${s.displayName} · 設定`, html);
