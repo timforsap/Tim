@@ -25,6 +25,7 @@ import { staleDue, stalePrompt, applyStale, staleNotes, addJoke } from './lib/st
 import { pingNotes, applyPing, pingsAt, PING_FORMAT } from './lib/ping.js';
 import { selfieNotes } from './lib/selfie.js';
 import { openNotes, applyOpen } from './lib/open.js';
+import { gagNotes } from './lib/gag.js';
 import { pastCue } from './lib/past.js';
 import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
@@ -146,6 +147,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
       { key: 'night', label: '半夜', text: mode === 'proactive' ? '' : nightNotes(st), cap: true },
       { key: 'stale', label: '講得太密', text: staleNotes(st, all) },
+      { key: 'gag', label: '搞笑方式', text: gagNotes(c, all) },
       { key: 'ping', label: '應承幾點搵你', text: pingNotes(c, st, mode) },
       { key: 'news', label: '最新消息', text: newsNotes(st), cap: true },
       { key: 'selfie', label: '自拍', text: extra.photoCapped ? '' : selfieNotes(c, st, all) },
