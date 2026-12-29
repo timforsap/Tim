@@ -330,7 +330,7 @@ app.put('/api/user', (req, res) => {
   if (typeof b.name === 'string' && b.name.trim()) s.user.name = b.name.trim().slice(0, 30);
   if (typeof b.job === 'string') s.user.job = b.job.slice(0, 200);
   if (typeof b.birthday === 'string') s.user.birthday = b.birthday.slice(0, 20);
-  if (['normal', 'ot', 'oncall', 'off', 'sick'].includes(b.status)) {
+  if (['normal', 'meeting', 'ot', 'oncall', 'off', 'sick'].includes(b.status)) {
     s.user.status = b.status;
     s.user.statusSince = Date.now();
   }

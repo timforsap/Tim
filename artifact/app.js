@@ -26,7 +26,7 @@ import { herLabel, petLabel } from './lib/petname.js';
 import { ticketLines } from './lib/datefun.js';
 import { openDebts, payDebts } from './lib/datelink.js';
 import { liveDate, startDateNow, continueDate, dateStep, dateOver, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
-import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
+import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, inMeeting, FEEDBACK_REASONS } from './lib/extras.js';
 
 {
   const $ = (s) => document.querySelector(s);
@@ -470,7 +470,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function proactiveDue(c, st) {
     const p = presence(c, st);
-    if (p.status === 'asleep' || st.pending || st.conflict || heartBusy(st) || nearOn(st) || stealOn(st)) return false;
+    if (p.status === 'asleep' || st.pending || st.conflict || heartBusy(st) || nearOn(st) || stealOn(st) || inMeeting(store.user, st)) return false; // 開緊會：唔主動搵你
     const msgs = store.msgs[c.id];
     const last = msgs[msgs.length - 1];
     const now = Date.now();
@@ -487,7 +487,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   // 儀式、生日、紀念日：喺時段內，app 開住就會出現
   function specialDue(c, st) {
     const p = presence(c, st);
-    if (p.status !== 'online' || st.pending || nearOn(st) || stealOn(st)) return null;
+    if (p.status !== 'online' || st.pending || nearOn(st) || stealOn(st) || inMeeting(store.user, st)) return null;
     const msgs = store.msgs[c.id];
     if (!msgs.some((m) => m.role === 'user')) return null;
     const now = Date.now();
