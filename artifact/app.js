@@ -26,6 +26,7 @@ import { herLabel, petLabel } from './lib/petname.js';
 import { ticketLines } from './lib/datefun.js';
 import { openDebts, payDebts } from './lib/datelink.js';
 import { liveDate, startDateNow, continueDate, dateStep, dateOver, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
+import { sortMemories, memStamp } from './lib/memview.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, inMeeting, FEEDBACK_REASONS } from './lib/extras.js';
 
 {
@@ -1160,7 +1161,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       + (m.hist?.length ? `<div class="s">↩︎ 以前：${m.hist.map((h) => `${esc(h.text)}（${esc(mdLabel(hkNow(h.at).date))}）`).join('；')}</div>` : '')
       + (!m.outdated && !m.pinned && isCore(m) ? '<div class="s">🛡 一定記得 <button type="button" data-uncore>唔使</button></div>' : '');
     const due = m.due && !m.followed ? `<div class="due">⏰ ${esc(m.due)} 會問你</div>` : '';
-    return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}${more}</div>${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
+    const when = `<div class="s when">${esc(memStamp(m))}</div>`;
+    return `<div class="card mem ${m.outdated ? 'outdated' : ''} ${m.pinned ? 'pinned' : ''}" data-mid="${m.id}"><div class="txt"><div class="cat">${meta}</div><div contenteditable="true" class="mtext">${esc(m.text)}</div>${due}${more}${when}</div>${m.outdated ? '<button data-restore type="button" title="還原">↺</button>' : ''}<button data-pin type="button" class="${m.pinned ? 'on' : ''}" title="置頂：一定記住">📌</button><button data-save type="button" title="儲存">💾</button><button data-del type="button" title="刪除">🗑️</button></div>`;
   }
 
   // ── 「唔似佢」 ──
@@ -1244,13 +1246,14 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   function openMemory(tab = 'mem', shown = 200) {
     const id = S.active;
     const st = store.chars[id];
-    const top = (m) => (m.outdated ? 2 : m.pinned || isCore(m) ? 0 : 1); // 一定記得 → 其他 → 過時
-    const mems = [...st.memories].sort((a, b) => top(a) - top(b) || (b.updated || b.ts) - (a.updated || a.ts));
+    const by = store.user.memSort === 'date' ? 'date' : 'recent';
+    const mems = sortMemories(st.memories, by);
+    const sortHTML = `<div class="chips memsort" role="group" aria-label="記憶點排">${[['recent', '最近更新'], ['date', '按日期']].map(([k, l]) => `<button type="button" data-sort="${k}" class="${k === by ? 'on' : ''}" aria-pressed="${k === by}">${l}</button>`).join('')}</div>`;
     const ppl = [...(st.people || [])].sort((a, b) => (a.lastMentioned < b.lastMentioned ? 1 : -1));
     const evs = (st.events || []).filter((e) => e.status !== 'done');
     const js = Object.values(store.journalsFor(id)).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14);
     const lastC = (st.consolidations || []).slice(-1)[0];
-    const memHTML = (mems.length ? `<p class="note">記住咗 ${mems.length} 條（最多 ${MEMORY_MAX} 條；滿咗先會刪過時同低星嘅，📌 同 🛡 唔會刪）</p>` + mems.slice(0, shown).map(memRowHTML).join('') + (mems.length > shown ? `<button class="btn" id="memMore" type="button">睇多啲（仲有 ${mems.length - shown} 條）</button>` : '') : '<div class="empty">仲未有記憶。多啲同佢傾，佢會自己記低。</div>')
+    const memHTML = (mems.length ? `<p class="note">記住咗 ${mems.length} 條（最多 ${MEMORY_MAX} 條；滿咗先會刪過時同低星嘅，📌 同 🛡 唔會刪）</p>` + sortHTML + mems.slice(0, shown).map(memRowHTML).join('') + (mems.length > shown ? `<button class="btn" id="memMore" type="button">睇多啲（仲有 ${mems.length - shown} 條）</button>` : '') : '<div class="empty">仲未有記憶。多啲同佢傾，佢會自己記低。</div>')
       + (lastC ? `<p class="note">上次整理記憶：${esc(lastC.date)}（合併 ${lastC.removed} → ${lastC.merged} 條，標走過時 ${lastC.outdated} 條）</p>` : '') + `<p class="note">${MEM_NOTE}</p>`;
     const pplHTML = '<h3>你生活入面嘅人</h3>'
       + (ppl.length ? ppl.map((p) => `<div class="card person" data-pi="${esc(p.name)}"><b>${esc(p.name)}</b>${p.relation && p.relation !== p.name ? ` <span class="s">${esc(p.relation)}</span>` : ''}<div class="s">${esc(p.notes.slice(-3).map((n) => n.text).join('；') || '—')}</div><button type="button" class="mini" data-pdel>刪</button></div>`).join('') : '<div class="empty">你提起老闆、同事、屋企人，佢會記低。</div>')
@@ -1264,6 +1267,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     openSheet(`${st.settings.displayName} · 記憶`, html);
     const body = $('#sheetBody');
     bindPanels(body);
+    body.querySelectorAll('[data-sort]').forEach((b) => (b.onclick = () => {
+      if (b.dataset.sort === by) return;
+      store.user.memSort = b.dataset.sort;
+      store.saveUser();
+      openMemory('mem');
+      $('#sheetBody').querySelector(`[data-sort="${b.dataset.sort}"]`)?.focus();
+    }));
     body.querySelector('#memMore')?.addEventListener('click', () => { const y = body.scrollTop; openMemory('mem', shown + 200); $('#sheetBody').scrollTop = y; });
     let ft;
     body.querySelector('#findText').oninput = (e) => { clearTimeout(ft); const q = e.target.value; ft = setTimeout(() => renderFind(id, q), 200); };
