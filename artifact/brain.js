@@ -16,7 +16,7 @@ import { crowdNotes } from './lib/crowd.js';
 import { glowNotes, glowState } from './lib/glow.js';
 import { leaveOnReadAllowed, maxBubbles, advanceLowPoint, occasionNotes } from './lib/extras.js';
 import { upcomingFestivals, hairOf, humanNotes, applyHumanOutput, advanceBusy, noteResolvedThread, seasonOf, HUMAN_FORMAT, ensureHuman } from './lib/human.js';
-import { togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
+import { liveDate, togetherNotes, applyDateOutput, outfitDate, TOGETHER_FORMAT, ensureTogether } from './lib/together.js';
 import { bondNotes, applyBondOutput, capGain, fadeConflict, growthInstruction, applyGrowth, BOND_FORMAT, ensureBond, STAGES as BOND_STAGES } from './lib/bond.js';
 import { atLeast } from './lib/unlock.js';
 import { nightNotes } from './lib/night.js';
@@ -26,6 +26,7 @@ import { pingNotes, applyPing, pingsAt, PING_FORMAT } from './lib/ping.js';
 import { selfieNotes } from './lib/selfie.js';
 import { openNotes, applyOpen } from './lib/open.js';
 import { gagNotes } from './lib/gag.js';
+import { boxNotes, applyBox, fillDue, fillMsgs, fillPrompt, applyFill, BOX_FORMAT } from './lib/box.js';
 import { pastCue } from './lib/past.js';
 import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
@@ -81,6 +82,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   ${BOND_FORMAT}
   ${PLAY_FORMAT}
   ${PING_FORMAT}
+  ${BOX_FORMAT}
   "mood": {"label": "心情", "intensity": 0–10, "cause": "原因", "grievance": "對用戶嘅心結，冇就空字串"},
   "affinity_delta": -3 至 3,
   "new_memories": [{"text": "...", "category": "user_fact|preference|event|promise|us|inside_joke|my_life", "importance": 1–5, "keywords": "關鍵字 同義詞", "cues": "講到咩應該諗起", "feeling": "當時感受或者空", "source": "said|guess|", "core": false, "replaces": "取代嘅舊記憶 #編號或者空", "follow_up_date": "YYYY-MM-DD 或者空"}],
@@ -142,6 +144,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'open', label: '心事', text: openNotes(c, st, mode) },
       { key: 'pastcue', label: '以前嘅事', text: mode === 'proactive' ? '' : pastCue(c, st, msgs) },
       { key: 'together', label: '約會同地方', text: togetherNotes(c, ensureTogether(st), store.user), cap: true },
+      { key: 'box', label: '盒仔', text: boxNotes(c, st, { mode: liveDate(st) || stealOn(st) ? 'live' : mode, msgs }) },
       { key: 'human', label: '節日、忙碌、膠囊', text: humanNotes(c, ensureHuman(st), mode), cap: true },
       { key: 'people', label: '佢生活入面嘅人', text: peopleNotes(ensurePeople(st), userQuery, today), cap: true },
       { key: 'journal', label: '日誌', text: journalNotes(journals, today), cap: true },
@@ -319,6 +322,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   const si = Number(out.revealed_secret_index);
   if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && atLeast(st, c.inner.secrets[si].minAffinity)) st.revealedSecrets.push(si);
   applyOpen(c, st, out, { secretBefore: told, mode });
+  applyBox(c, st, out, all, { mode });
   if (out.inside_joke) st.insideJokes = addJoke(st.insideJokes, out.inside_joke);
   if (mode === 'proactive') st.lastProactiveAt = now;
   if (leave) {
@@ -544,6 +548,21 @@ ${seasonNotes(st)}`;
 }
 
 // ── 口頭禪防悶：隔幾日睇返自己講得最密嘅嘢（lib/stale.js） ──
+export async function maybeBox(store, charId) {
+  const st = store.chars[charId];
+  const c = CHAR_BY_ID[charId];
+  const all = store.archiveFor(charId);
+  if (!fillDue(c, st, all)) return null;
+  const sample = await getSample();
+  if (!sample) return null;
+  const list = fillMsgs(all);
+  let out = null;
+  try { out = await sample.json(fillPrompt(c, st, list), { cache: false, modelTier: 'default' }); } catch (e) { applyFill(c, st, null, list); store.saveChar(charId); throw e; }
+  const r = applyFill(c, st, out, list);
+  store.saveChar(charId);
+  return r;
+}
+
 export async function maybeStale(store, charId) {
   const st = store.chars[charId];
   const all = store.archiveFor(charId);

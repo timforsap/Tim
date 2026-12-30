@@ -315,5 +315,12 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 
 /* 約會票尾 */
 .ticket { border-style: dashed; border-left: 4px solid var(--char, var(--line)); }
+.keep { display: flex; gap: 12px; align-items: flex-start; }
+.keep .ico { flex: 0 0 56px; height: 56px; display: grid; place-items: center; font-size: 30px; background: var(--panel); border-radius: 10px; }
+.keep .photo { flex: 0 0 84px; }
+.keep .photo img { width: 84px; height: 112px; object-fit: cover; border-radius: 10px; }
+.keep .txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.keep .q { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--char, var(--line)); color: var(--muted); font-size: 13px; }
+.keep button { min-width: 44px; min-height: 44px; font-size: 14px; color: var(--muted); }
 .ticket .t { display: flex; justify-content: space-between; gap: 10px; }
 .ticket .no { color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }

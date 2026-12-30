@@ -7,7 +7,7 @@ import { nightDue, markNight, stayAwake } from './lib/night.js';
 import { pingDue, pingsAt, pingLive, markPing, tryPing, wakeForPing, openPings, cancelPing } from './lib/ping.js';
 import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
 import { userAge, ageOf, heightOf } from './lib/body.js';
-import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, maybeSeason, maybeStale, getSample } from './brain.js';
+import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, maybeSeason, maybeStale, maybeBox, getSample } from './brain.js';
 import { nearOn, nearInput, endNear } from './lib/nearby.js';
 import { stealOn } from './lib/steal.js';
 import { crowdNow } from './lib/crowd.js';
@@ -26,6 +26,7 @@ import { herLabel, petLabel } from './lib/petname.js';
 import { ticketLines } from './lib/datefun.js';
 import { openDebts, payDebts } from './lib/datelink.js';
 import { liveDate, startDateNow, continueDate, dateStep, dateOver, dueDateSpecial, markDateSpecialDone, dueThrowback, addPhotoPref, PHOTO_REACTIONS, ensureTogether, upcomingDate, mdLabel } from './lib/together.js';
+import { ensureBox, dropObject } from './lib/box.js';
 import { sortMemories, memStamp } from './lib/memview.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, inMeeting, FEEDBACK_REASONS } from './lib/extras.js';
 
@@ -682,6 +683,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       try { await maybeJournal(store, id); } catch (e) { console.warn('[journal]', e); }
       try { await maybeConsolidate(store, id); } catch (e) { console.warn('[consolidate]', e); }
       try { await maybeSeason(store, id); } catch (e) { console.warn('[season]', e); }
+      try { await maybeBox(store, id); } catch (e) { console.warn('[box]', e); }
       try { await maybeStale(store, id); } catch (e) { console.warn('[stale]', e); }
     })().finally(() => { delete upkeepRun[id]; });
     return upkeepRun[id];
@@ -852,14 +854,32 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }));
   }
 
+  // ── 📦 我哋嘅盒仔 ──
+  function boxHTML(c, st) {
+    ensureBox(c, st);
+    const list = st.objects.filter((o) => (o.at || 0) <= Date.now()).reverse();
+    const pics = new Map(store.archiveFor(c.id).filter((m) => m.type === 'photo' && m.photo?.url).map((m) => [m.id, m]));
+    const card = (o) => `<div class="card keep" data-oid="${esc(o.id)}">${pics.has(o.pid) ? charPhotoHTML(pics.get(o.pid), { album: true }) : `<div class="ico" aria-hidden="true">${esc(o.icon || '🎁')}</div>`}<div class="txt"><div class="t">${esc(o.name)}</div><div class="s">${esc(o.from || fmtDay(o.at))}</div>${o.story ? `<div>${esc(o.story)}</div>` : ''}${o.quote ? `<div class="q">${o.by === 'user' ? '你' : esc(st.settings.displayName)}：「${esc(o.quote)}」</div>` : ''}${(o.log || []).map((x) => `<div class="s">↪ ${esc(fmtDay(x.at))}：${esc(x.text)}</div>`).join('')}</div><button type="button" data-odel aria-label="拎走${esc(o.name)}">🗑</button></div>`;
+    return `<h3>我哋嘅盒仔${list.length ? `（${list.length}）` : ''}</h3>${list.length ? list.map(card).join('') : '<div class="empty">仲係空嘅。你哋傾偈或者約會出現過、有意思嘅小物件，佢會自己收起。</div>'}<p class="note">唔使做任何嘢，佢自己會收。隔排佢可能會提返，件嘢都會有變化。</p>`;
+  }
+  function bindBox(c, st) {
+    $('#sheetBody').querySelectorAll('[data-odel]').forEach((b) => (b.onclick = () => {
+      if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = '確定？'; return; }
+      dropObject(c, st, b.closest('.keep').dataset.oid);
+      store.saveChar(c.id);
+      openBond('box');
+    }));
+  }
+
   // ── ❤️ 關係：關係（階段、睇法、承諾、計劃）＋回憶（第一次、約會、地方…） ──
   function openBond(tab = 'bond') {
     const c = CHAR_BY_ID[S.active];
     const st = ensureHuman(ensureTogether(store.chars[c.id]));
     ensureBond(st);
-    const tabs = tabsHTML([['bond', '關係'], ['us', '回憶']], tab);
+    const tabs = tabsHTML([['bond', '關係'], ['us', '回憶'], ['box', '📦 盒仔']], tab);
     let body = '';
     if (tab === 'bond') body = bondHTML(c, st);
+    else if (tab === 'box') body = boxHTML(c, st);
     else {
       const ms = st.milestones.slice().reverse();
       body += `<h3>我哋嘅第一次</h3>${ms.length ? `<div class="timeline">${ms.map((m) => `<div class="card"><div class="t">${esc(m.text)}</div><div class="s">${esc(mdLabel(m.date))}</div></div>`).join('')}</div>` : '<div class="empty">第一次 send 相、第一次傾到凌晨、第一次約會……佢都會記住。</div>'}`;
@@ -879,11 +899,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       ensureHuman(st);
       if (st.capsule) body += `<h3>時間膠囊</h3><div class="card"><div class="t">${st.capsule.opened ? '💌 已經打開' : `🔒 ${esc(mdLabel(hkNow(st.capsule.openAt).date))} 先開得`}</div><div class="s">${esc(fmtDay(st.capsule.writtenAt))} 寫${st.capsule.opened ? '' : '，佢唔肯講寫咗咩'}</div></div>`;
       if (TEACH[c.id] && st.lessons.length) body += `<h3>佢教過你嘅${esc(TEACH[c.id].replace(/（.*）/, ''))}</h3>${st.lessons.slice().reverse().map((l) => `<div class="card"><div class="t">${esc(l.word)}</div><div class="s">${esc(l.meaning)}${l.quizzed ? ' · 考過你' : ''}</div></div>`).join('')}`;
-      if (st.objects.length) body += `<h3>佢擺住嘅嘢</h3>${st.objects.slice().reverse().map((o) => `<div class="card"><div class="t">🎁 ${esc(o.name)}</div><div class="s">${esc(o.from)}</div></div>`).join('')}`;
     }
     openSheet(`${st.settings.displayName} · 我哋`, tabs + body);
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openBond(b.dataset.tab)));
     if (tab === 'bond') bindBond(c, st);
+    else if (tab === 'box') bindBox(c, st);
     else {
       const body2 = $('#sheetBody');
       body2.querySelectorAll('[data-unping]').forEach((b) => (b.onclick = () => { cancelPing(st, b.dataset.unping); store.saveChar(c.id); b.closest('.card').remove(); }));
