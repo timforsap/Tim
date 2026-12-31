@@ -13,6 +13,7 @@ import { stealOn } from './lib/steal.js';
 import { crowdNow } from './lib/crowd.js';
 import { heartBusy, heartDue, hurtList, dropHurt } from './lib/heart.js';
 import { generateVoice, loadClip, cachedClip } from './voicegen.js';
+import { youText, fromYou } from './lib/you.js';
 import { PER_DAY, DEFAULT_CAP, KEEP } from './lib/say.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
@@ -34,7 +35,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
 {
   const $ = (s) => document.querySelector(s);
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  // esc：角色／系統寫嘅嘢（「用戶」變「你」）；escRaw：你打嘅字、對話原文、除錯
+  const escRaw = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const esc = (s) => escRaw(youText(s));
   const rand = (a, b) => a + Math.random() * (b - a);
   const fmtTime = (ts) => new Date(ts).toLocaleTimeString('zh-HK', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Hong_Kong' });
   const fmtDay = (ts) => new Date(ts).toLocaleDateString('zh-HK', { month: 'long', day: 'numeric', weekday: 'short', timeZone: 'Asia/Hong_Kong' });
@@ -102,7 +105,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const t = typingOf(c.id);
     const sub = $('#headSub');
     sub.className = t ? 'sub typing' : 'sub';
-    sub.textContent = t === 'photo' ? '揀緊相…' : t === 'voice' ? '錄緊音…' : t ? '輸入中…' : v.pres.status === 'online' ? (['夜晚', '週日', '週末', '屋企'].includes(v.pres.activity) ? '在線' : v.pres.activity || '在線') : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
+    sub.textContent = t === 'photo' ? '揀緊相…' : t === 'voice' ? '錄緊音…' : t ? '輸入中…' : v.pres.status === 'online' ? (['夜晚', '週日', '週末', '屋企'].includes(v.pres.activity) ? '在線' : youText(v.pres.activity) || '在線') : v.pres.status === 'busy' ? `忙緊 · ${youText(v.pres.activity)}` : '瞓咗';
     const m = $('#meters');
     m.hidden = v.st.settings.realism;
     if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc((STAGES[ensureBond(v.st).stage] || STAGES.new).label)} · ${esc(v.st.mood.label)}</div>`;
@@ -261,16 +264,16 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const me = m.role === 'user';
     const gap = !prev || prev.role !== m.role || m.deliverAt - prev.deliverAt > 5 * 60000;
     const quoted = m.quoteId ? byId[m.quoteId] : null;
-    let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : (quoted.type === 'video' ? '🎬 ' : quoted.type === 'voice' ? '🎙️ ' : '') + quoted.text)}</div>` : '';
+    let inner = quoted ? `<div class="quote">${escRaw(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : (quoted.type === 'video' ? '🎬 ' : quoted.type === 'voice' ? '🎙️ ' : '') + quoted.text)}</div>` : '';
     let cls = 'bubble';
-    if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${esc(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
-    else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
-    else if (m.type === 'video') inner += `<div class="clip" aria-label="影片">▶</div><div class="caption">${esc(m.text)}</div>`;
+    if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${escRaw(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${escRaw(m.text)}</div>` : ''}`;
+    else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${escRaw(m.text)}</div>` : ''}`;
+    else if (m.type === 'video') inner += `<div class="clip" aria-label="影片">▶</div><div class="caption">${escRaw(m.text)}</div>`;
     else if (m.type === 'voice') inner += voiceHTML(m);
-    else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
-    else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${esc(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${esc(m.text)}</div>`; }
+    else if (m.type === 'sticker') { cls += ' sticker'; inner += escRaw(m.text); }
+    else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${escRaw(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${escRaw(m.text)}</div>`; }
     else if (m.type === 'card') { cls += ' choice'; inner += cardHTML(m); }
-    else inner += esc(m.text);
+    else inner += escRaw(m.text);
     const reacts = (m.reactions || []).filter((r) => !r.at || r.at <= now).map((r) => `<span>${esc(r.emoji)}</span>`).join('');
     const src = (m.src || []).filter((x) => /^https?:\/\//.test(x.url)).map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.site)}</a>`).join(' · ');
     const read = isRead(m);
@@ -290,7 +293,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       return `<button type="button" data-pick="${o.id}" class="${cls}" ${open ? '' : 'disabled'}>${end && o.id === k.answer ? '✓ ' : cls === 'wrong' ? '✗ ' : ''}${esc(o.label)}</button>`;
     }).join('');
     const foot = k.own ? `你答：${esc(k.own)}` : open ? (k.kind === 'game' ? '' : '或者自己打字答佢') : k.picked ? '' : '過咗喇';
-    return `<div class="cardtag">${FUN_TAG[k.fun] || CARD_TAG[k.kind] || ''}</div><div class="cardq">${esc(m.text)}</div><div class="opts">${opts}</div>${foot ? `<div class="cardfoot">${foot}</div>` : ''}`;
+    return `<div class="cardtag">${FUN_TAG[k.fun] || CARD_TAG[k.kind] || ''}</div><div class="cardq">${escRaw(m.text)}</div><div class="opts">${opts}</div>${foot ? `<div class="cardfoot">${foot}</div>` : ''}`;
   }
   function pickCard(mid, opt) {
     const id = S.active;
@@ -357,7 +360,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const label = wait ? '傳送緊' : on ? '停' : v.status === 'failed' ? '再錄' : '播放語音';
     const row = `<div class="voice${wait ? ' pending' : ''}"><button type="button" class="play" data-voice="${m.id}" aria-label="${label}" ${wait ? 'disabled' : ''}>${wait || vState.loading === m.id ? '…' : on ? '❚❚' : v.status === 'failed' ? '↻' : '▶'}</button><div class="wave" aria-hidden="true">${bars}</div><span class="dur">${v.dur ? durText(v.dur) : '🎙️'}</span></div>`;
     const note = vState.note[m.id] || (v.status === 'failed' ? `錄唔到${v.error ? '：' + v.error : ''}，撳 ↻ 再試` : '');
-    return `${row}<div class="transcript">${esc(m.text)}${v.zh ? `<div class="zh">${esc(v.zh)}</div>` : ''}</div>${note ? `<div class="genfail">${esc(note)}</div>` : ''}`;
+    return `${row}<div class="transcript">${escRaw(m.text)}${v.zh ? `<div class="zh">${esc(v.zh)}</div>` : ''}</div>${note ? `<div class="genfail">${esc(note)}</div>` : ''}`;
   }
   function stopVoice() { player.pause(); if (vState.id) { vState.id = ''; renderMessages(true); } }
   player.onended = player.onerror = stopVoice;
@@ -1129,20 +1132,20 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
     const b = d.budget;
     const o = d.out || {};
-    const delta = (k, l) => (d.before?.[k] !== d.after?.[k] ? `<div>${l}：${esc(String(d.before?.[k] ?? '—'))} → <b>${esc(String(d.after?.[k] ?? '—'))}</b></div>` : '');
-    const list = (title, items) => (items?.length ? `<h3>${title}</h3>${items.map((x) => `<div class="card">${esc(x)}</div>`).join('')}` : '');
-    const kv = (title, obj) => (obj && Object.keys(obj).length ? `<h3>${title}</h3><pre class="dbgpre">${esc(JSON.stringify(obj, null, 1))}</pre>` : '');
-    let html = `<div class="card"><div class="t">${esc(fmtDay(d.at))} ${esc(fmtTime(d.at))} · ${esc(d.mode)}</div><div class="s">${esc(budgetLabel(b))}</div></div>`;
-    html += `<h3>提示入面每段</h3><div class="card dbgsec">${b.sections.map((x) => `<div><span>${esc(x.label)}</span><span>${kb(x.bytes)}${x.cut ? `（剪咗 ${x.cut} 字）` : ''}</span></div>`).join('')}</div>`;
-    if (d.seed) html += `<h3>今次嘅話題種子</h3><div class="card">${esc(d.seed)}</div>`;
+    const delta = (k, l) => (d.before?.[k] !== d.after?.[k] ? `<div>${l}：${escRaw(String(d.before?.[k] ?? '—'))} → <b>${escRaw(String(d.after?.[k] ?? '—'))}</b></div>` : '');
+    const list = (title, items) => (items?.length ? `<h3>${title}</h3>${items.map((x) => `<div class="card">${escRaw(x)}</div>`).join('')}` : '');
+    const kv = (title, obj) => (obj && Object.keys(obj).length ? `<h3>${title}</h3><pre class="dbgpre">${escRaw(JSON.stringify(obj, null, 1))}</pre>` : '');
+    let html = `<div class="card"><div class="t">${escRaw(fmtDay(d.at))} ${escRaw(fmtTime(d.at))} · ${escRaw(d.mode)}</div><div class="s">${escRaw(budgetLabel(b))}</div></div>`;
+    html += `<h3>提示入面每段</h3><div class="card dbgsec">${b.sections.map((x) => `<div><span>${escRaw(x.label)}</span><span>${kb(x.bytes)}${x.cut ? `（剪咗 ${x.cut} 字）` : ''}</span></div>`).join('')}</div>`;
+    if (d.seed) html += `<h3>今次嘅話題種子</h3><div class="card">${escRaw(d.seed)}</div>`;
     const changes = ['affinity:親密', 'trust:信任', 'know:了解', 'rely:默契', 'stage:階段', 'mood:心情', 'conflict:拗緊交'].map((x) => delta(...x.split(':'))).join('');
     html += `<h3>關係同心情變化</h3><div class="card">${changes || '冇變'}</div>`;
-    html += `<h3>佢睇咗嘅記憶（${d.memories.length}）</h3><div class="card dbgmem">${d.memories.map((m) => `<div>${m.pinned ? '📌 ' : ''}#${esc(m.id)} ${esc(m.text)}</div>`).join('') || '冇'}</div>`;
-    html += `<div class="card"><div class="s">日誌：${d.journals.length ? esc(d.journals.join('、')) : '冇'} · 翻查舊對話：${d.archive} 段</div></div>`;
+    html += `<h3>佢睇咗嘅記憶（${d.memories.length}）</h3><div class="card dbgmem">${d.memories.map((m) => `<div>${m.pinned ? '📌 ' : ''}#${escRaw(m.id)} ${escRaw(m.text)}</div>`).join('') || '冇'}</div>`;
+    html += `<div class="card"><div class="s">日誌：${d.journals.length ? escRaw(d.journals.join('、')) : '冇'} · 翻查舊對話：${d.archive} 段</div></div>`;
     html += list('佢記低嘅新記憶', o.new_memories) + list('標做過時', o.outdated) + list('跟進咗', o.followed) + list('人物表更新', o.people) + list('進行中嘅事', o.events) + list('故事線', o.threads);
     html += kv('關係欄位', o.bond) + kv('章節／遊戲', o.play) + kv('生活欄位', o.life_extras) + kv('約會', o.date_plan);
-    if (o.left_on_read) html += `<h3>已讀不回</h3><div class="card">${esc(o.reason || '')}</div>`;
-    html += `<details><summary>原始回覆 JSON</summary><pre class="dbgpre">${esc(d.raw || '')}</pre></details>`;
+    if (o.left_on_read) html += `<h3>已讀不回</h3><div class="card">${escRaw(o.reason || '')}</div>`;
+    html += `<details><summary>原始回覆 JSON</summary><pre class="dbgpre">${escRaw(d.raw || '')}</pre></details>`;
     const lp = store.lastPrompt[c.id];
     html += lp?.id === d.id ? `<details><summary>完整提示（${kb(b.bytes)}，只有今次開 app 最新嗰次有）</summary><pre class="dbgpre">${esc(lp.text)}</pre></details>` : '<p class="note">完整提示只會保留今次開 app 之後最新嗰次回覆。</p>';
     html += '<button class="btn ghost" id="dbgBack" type="button">← 全部紀錄</button>';
@@ -1293,7 +1296,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
 
   function openFeedback(m) {
     const st = store.chars[S.active];
-    const html = `<div class="card"><div class="s">佢講：</div>${esc(m.text || m.photo?.scene || '')}</div>
+    const html = `<div class="card"><div class="s">佢講：</div>${escRaw(m.text || m.photo?.scene || '')}</div>
       <h3>點解唔似佢？</h3>
       <div class="field"><label for="fbNote">補充（可選，例如「佢唔會咁肉麻」）</label><input type="text" id="fbNote" maxlength="120"></div>
       <div class="fbreasons">${Object.entries(FEEDBACK_REASONS).map(([k, l]) => `<button type="button" data-reason="${k}">${l}</button>`).join('')}</div>
@@ -1330,7 +1333,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (i < 0) return esc(t.slice(0, 80));
       const from = Math.max(0, i - 20);
       const end = i + q.trim().length;
-      return `${from ? '…' : ''}${esc(t.slice(from, i))}<mark>${esc(t.slice(i, end))}</mark>${esc(t.slice(end, end + 50))}${t.length > end + 50 ? '…' : ''}`;
+      return `${from ? '…' : ''}${escRaw(t.slice(from, i))}<mark>${escRaw(t.slice(i, end))}</mark>${escRaw(t.slice(end, end + 50))}${t.length > end + 50 ? '…' : ''}`;
     };
     out.innerHTML = !q.trim() ? '' : !hits.length ? '<div class="empty">搵唔到。試吓短啲或者第二個講法。</div>'
       : `<p class="note">${hits.length} 句${hits.length > 60 ? '，顯示最近 60 句' : ''}，撳一句跳返去。</p>` + hits.slice(0, 60).map((m) => `<button type="button" class="card hit" data-go="${m.id}"><span class="s">${m.role === 'user' ? '你' : esc(name)} · ${esc(fmtDay(m.deliverAt))} ${fmtTime(m.deliverAt)}</span><span class="hittext">${m.type === 'photo' ? '📷 ' : ''}${mark((m.text || '').toLowerCase().includes(q.trim().toLowerCase()) ? m.text : m.photoDesc || '')}</span></button>`).join('');
@@ -1391,7 +1394,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     body.querySelector('#findText').oninput = (e) => { clearTimeout(ft); const q = e.target.value; ft = setTimeout(() => renderFind(id, q), 200); };
     if (tab === 'find') body.querySelector('#findText').focus();
     body.querySelector('#saveSummary').onclick = (e) => {
-      body.querySelectorAll('[data-sum]').forEach((t) => (st.summary[t.dataset.sum] = t.value.slice(0, 2000)));
+      body.querySelectorAll('[data-sum]').forEach((t) => (st.summary[t.dataset.sum] = fromYou(st.summary[t.dataset.sum], t.value).slice(0, 2000)));
       store.saveChar(id);
       e.target.textContent = '已儲存 ✓';
     };
@@ -1404,7 +1407,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }));
     body.querySelectorAll('.mem').forEach((row) => {
       const m = st.memories.find((x) => x.id === row.dataset.mid);
-      row.querySelector('[data-save]').onclick = (e) => { m.text = row.querySelector('.mtext').textContent.trim().slice(0, 500); m.updated = Date.now(); store.saveChar(id); e.target.textContent = '✓'; };
+      row.querySelector('[data-save]').onclick = (e) => { m.text = fromYou(m.text, row.querySelector('.mtext').textContent.trim()).slice(0, 500); m.updated = Date.now(); store.saveChar(id); e.target.textContent = '✓'; };
       row.querySelector('[data-true]')?.addEventListener('click', (e) => { m.src = 'said'; store.saveChar(id); e.target.closest('.s').remove(); });
       row.querySelector('[data-uncore]')?.addEventListener('click', (e) => { m.core = false; store.saveChar(id); e.target.closest('.s').remove(); });
       row.querySelector('[data-pin]').onclick = (e) => {
@@ -1434,8 +1437,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const u = store.user;
     const panel = (k, inner) => `<section data-panel="${k}" ${k === tab ? '' : 'hidden'}>${inner}</section>`;
     const html = tabsHTML([['char', '呢個角色'], ['me', '我'], ['photo', '相片、語音'], ['adv', '進階']], tab) + panel('char', `<h3>${esc(c.fullName)} · ${c.age} · ${esc(c.langLabel)}</h3>
-      <div class="field"><label for="setName">顯示名</label><input type="text" id="setName" value="${esc(s.displayName)}"></div>
-      <div class="field"><label for="setCall">佢點叫你（留空 = 佢自己決定）</label><input type="text" id="setCall" value="${esc(s.callUser)}"></div>
+      <div class="field"><label for="setName">顯示名</label><input type="text" id="setName" value="${escRaw(s.displayName)}"></div>
+      <div class="field"><label for="setCall">佢點叫你（留空 = 佢自己決定）</label><input type="text" id="setCall" value="${escRaw(s.callUser)}"></div>
       <h3>性格底座（喺原本性格上微調）</h3>
       ${TRAITS.map(([k, l]) => `<div class="slider"><span>${l}</span><input type="range" min="1" max="5" step="1" data-trait="${k}" value="${s.traits[k]}" aria-label="${l}"><span>${s.traits[k]}</span></div>`).join('')}
       <label class="toggle"><span>真實模式<small>隱藏親密度同心情；快捷句預設收埋（撳 💬 開返）</small></span><input type="checkbox" id="setReal" ${s.realism ? 'checked' : ''}></label>
@@ -1445,9 +1448,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <p class="note">淨係清走你同 ${esc(s.displayName)} 嘅對話、記憶、關係同日誌，由啱識重新嚟過。其他角色唔受影響。撳咗仲會問你三次先清。</p>
       <button class="btn danger" id="restartChar" type="button">重新開始呢個角色…</button>`) + panel('me', `
       <h3>關於你（六個角色都知道）</h3>
-      <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${esc(u.name)}"></div>
-      <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${esc(u.job)}</textarea></div>
-      <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${esc(u.birthday)}"></div>
+      <div class="field"><label for="uName">你嘅名</label><input type="text" id="uName" value="${escRaw(u.name)}"></div>
+      <div class="field"><label for="uJob">你嘅工作／生活</label><textarea id="uJob">${escRaw(u.job)}</textarea></div>
+      <div class="field"><label for="uBday">生日（可選，例如 3月14日）</label><input type="text" id="uBday" value="${escRaw(u.birthday)}"></div>
       <div class="field"><label for="uAge">年紀（可選，18 或以上）</label><input type="number" inputmode="numeric" id="uAge" min="18" max="99" value="${userAge(u) || ''}"></div>
       <div class="field"><label for="uHeight">身高 cm（可選，約會情節會用到）</label><input type="number" inputmode="numeric" id="uHeight" min="120" max="220" value="${heightOf(u.height) || ''}"></div>
       <button class="btn ghost" id="saveUser" type="button">儲存我嘅資料</button>
