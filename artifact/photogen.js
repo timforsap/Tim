@@ -82,8 +82,8 @@ async function refDataUri(store, cid) {
   return refCache.get(r.assetId);
 }
 
-// 等一個 prediction 完成，返回 Blob
-async function waitPrediction(mcp, first, until) {
+// 等一個 prediction 完成，返回 base64
+async function waitRaw(mcp, first, until) {
   let p = first;
   while (!p.done) {
     if (Date.now() > until) throw new Error('等太耐');
@@ -92,9 +92,18 @@ async function waitPrediction(mcp, first, until) {
   }
   if (p.status && p.status !== 'completed') throw new Error(`${p.status}${p.error ? '：' + p.error : ''}`);
   const out = p.outputs?.[0];
-  if (!out) throw new Error(p.error || '冇圖');
+  if (!out) throw new Error(p.error || '冇結果');
   if (/^https?:\/\//.test(out)) throw new Error('返咗網址而唔係 base64');
-  return b64ToBlob(out);
+  return out;
+}
+const waitPrediction = async (mcp, first, until) => b64ToBlob(await waitRaw(mcp, first, until));
+
+// 語音用：跑一個模型，返 base64
+export async function runRaw(model, input) {
+  const mcp = await getMcp();
+  if (!mcp) throw Object.assign(new Error('用唔到連接器'), { code: 'capability_disabled' });
+  const r = await mcp.callTool(SERVER, 'run_model', { model, input: { ...input, enable_base64_output: true }, wait_seconds: 60 }, NO_CACHE);
+  return waitRaw(mcp, parse(r.payload), Date.now() + 2 * 60000);
 }
 
 async function runOne(model, input, onSubmit) {

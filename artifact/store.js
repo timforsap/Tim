@@ -4,6 +4,7 @@
 import { CHARACTERS } from './lib/characters.js';
 import { hkNow } from './lib/time.js';
 import { pruneMemories } from './lib/memory.js';
+import { DEFAULT_CAP } from './lib/say.js';
 import { toPortable, parsePortable } from './lib/backup.js';
 
 export const CHUNK = 120;
@@ -191,6 +192,7 @@ export class Store {
         throw e;
       }
     }
+    if (this.db) for (const x of this.chars[charId]?.voiceClips || []) this.clips().doc(x).delete().catch((e) => console.warn('[clip]', e));
     const settings = keep ? clone(this.chars[charId].settings) : null;
     if (!keep) delete this.refs[charId];
     delete this.refCands[charId];
@@ -332,6 +334,49 @@ export class Store {
   photoCapReached() {
     const cap = Number(this.user.photoCap) || 0;
     return cap > 0 && this.photoStats().dayCount >= cap;
+  }
+
+  // ── 語音 ──
+  voiceStats() {
+    const d = hkNow().date;
+    let s = this.user.voiceStats;
+    if (!s || s.month !== d.slice(0, 7)) s = { month: d.slice(0, 7), count: 0, usd: 0, day: d, dayCount: 0 };
+    if (s.day !== d) Object.assign(s, { day: d, dayCount: 0 });
+    return (this.user.voiceStats = s);
+  }
+
+  addVoiceCost(usd) {
+    const s = this.voiceStats();
+    s.usd = Math.round((s.usd + usd) * 100000) / 100000;
+    s.count += 1;
+    s.dayCount += 1;
+    this.saveUser();
+  }
+
+  voiceCapReached() {
+    const cap = Number(this.user.voiceCap ?? DEFAULT_CAP) || 0;
+    return cap > 0 && this.voiceStats().dayCount >= cap;
+  }
+
+  // 聲檔放另一個清單，開 app 唔會一次過載入
+  clips() {
+    return this.db.collection('data/users/' + this.uid + '/lists/voice');
+  }
+
+  async saveClip(charId, id, b64, keep) {
+    if (!this.db) return false;
+    await this.clips().doc(id).set({ char: charId, at: Date.now(), b64 });
+    const st = this.chars[charId];
+    st.voiceClips = [...(st.voiceClips || []).filter((x) => x !== id), id];
+    for (const old of st.voiceClips.splice(0, Math.max(0, st.voiceClips.length - keep))) this.clips().doc(old).delete().catch((e) => console.warn('[clip]', e));
+    this.saveChar(charId);
+    return true;
+  }
+
+  async getClip(id) {
+    if (!this.db) return '';
+    const d = await this.clips().doc(id).get();
+    return d.exists ? d.data().b64 || '' : '';
   }
 
   saveUser() {

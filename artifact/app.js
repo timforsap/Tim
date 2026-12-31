@@ -12,6 +12,8 @@ import { nearOn, nearInput, endNear } from './lib/nearby.js';
 import { stealOn } from './lib/steal.js';
 import { crowdNow } from './lib/crowd.js';
 import { heartBusy, heartDue, hurtList, dropHurt } from './lib/heart.js';
+import { generateVoice, loadClip, cachedClip } from './voicegen.js';
+import { PER_DAY, DEFAULT_CAP, KEEP } from './lib/say.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
 import { budgetLabel } from './lib/budget.js';
@@ -100,7 +102,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const t = typingOf(c.id);
     const sub = $('#headSub');
     sub.className = t ? 'sub typing' : 'sub';
-    sub.textContent = t === 'photo' ? '揀緊相…' : t ? '輸入中…' : v.pres.status === 'online' ? (['夜晚', '週日', '週末', '屋企'].includes(v.pres.activity) ? '在線' : v.pres.activity || '在線') : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
+    sub.textContent = t === 'photo' ? '揀緊相…' : t === 'voice' ? '錄緊音…' : t ? '輸入中…' : v.pres.status === 'online' ? (['夜晚', '週日', '週末', '屋企'].includes(v.pres.activity) ? '在線' : v.pres.activity || '在線') : v.pres.status === 'busy' ? `忙緊 · ${v.pres.activity}` : '瞓咗';
     const m = $('#meters');
     m.hidden = v.st.settings.realism;
     if (!v.st.settings.realism) m.innerHTML = `<div class="heart">♥ ${v.st.affinity}</div><div>${esc((STAGES[ensureBond(v.st).stage] || STAGES.new).label)} · ${esc(v.st.mood.label)}</div>`;
@@ -259,11 +261,12 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const me = m.role === 'user';
     const gap = !prev || prev.role !== m.role || m.deliverAt - prev.deliverAt > 5 * 60000;
     const quoted = m.quoteId ? byId[m.quoteId] : null;
-    let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : (quoted.type === 'video' ? '🎬 ' : '') + quoted.text)}</div>` : '';
+    let inner = quoted ? `<div class="quote">${esc(quoted.type === 'photo' ? '📷 ' + (quoted.text || '相片') : (quoted.type === 'video' ? '🎬 ' : quoted.type === 'voice' ? '🎙️ ' : '') + quoted.text)}</div>` : '';
     let cls = 'bubble';
     if (m.type === 'photo' && me) inner += `<div class="photo"><img src="${esc(m.url)}" alt="你 send 嘅相"></div>${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
     else if (m.type === 'photo') inner += `${charPhotoHTML(m)}${m.text ? `<div class="caption">${esc(m.text)}</div>` : ''}`;
     else if (m.type === 'video') inner += `<div class="clip" aria-label="影片">▶</div><div class="caption">${esc(m.text)}</div>`;
+    else if (m.type === 'voice') inner += voiceHTML(m);
     else if (m.type === 'sticker') { cls += ' sticker'; inner += esc(m.text); }
     else if (m.type === 'letter') { cls += ' letter'; inner += `<div class="lettertitle">💌 時間膠囊 · ${esc(fmtDay(m.letterAt || m.ts))} 寫</div><div class="lettertext">${esc(m.text)}</div>`; }
     else if (m.type === 'card') { cls += ' choice'; inner += cardHTML(m); }
@@ -340,6 +343,91 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     }
   }
 
+  // ── 語音 ── 撳先播，一次一段；下面一定有文字
+  const vState = { id: '', loading: '', note: {} };
+  const player = new Audio();
+  player.preload = 'auto';
+  const durText = (n) => `0:${String(Math.round(n || 0)).padStart(2, '0')}`;
+  function voiceHTML(m) {
+    const v = m.voice || {};
+    const on = vState.id === m.id;
+    const seed = [...m.id].reduce((a, ch) => (a * 33 + ch.charCodeAt(0)) >>> 0, 7);
+    const bars = Array.from({ length: 22 }, (_, i) => `<i style="height:${20 + ((seed >>> (i % 13)) * (i + 3)) % 75}%"></i>`).join('');
+    const wait = v.status === 'generating';
+    const label = wait ? '傳送緊' : on ? '停' : v.status === 'failed' ? '再錄' : '播放語音';
+    const row = `<div class="voice${wait ? ' pending' : ''}"><button type="button" class="play" data-voice="${m.id}" aria-label="${label}" ${wait ? 'disabled' : ''}>${wait || vState.loading === m.id ? '…' : on ? '❚❚' : v.status === 'failed' ? '↻' : '▶'}</button><div class="wave" aria-hidden="true">${bars}</div><span class="dur">${v.dur ? durText(v.dur) : '🎙️'}</span></div>`;
+    const note = vState.note[m.id] || (v.status === 'failed' ? `錄唔到${v.error ? '：' + v.error : ''}，撳 ↻ 再試` : '');
+    return `${row}<div class="transcript">${esc(m.text)}${v.zh ? `<div class="zh">${esc(v.zh)}</div>` : ''}</div>${note ? `<div class="genfail">${esc(note)}</div>` : ''}`;
+  }
+  function stopVoice() { player.pause(); if (vState.id) { vState.id = ''; renderMessages(true); } }
+  player.onended = player.onerror = stopVoice;
+  player.ontimeupdate = () => {
+    const bars = document.querySelectorAll(`[data-voice="${vState.id}"] ~ .wave i`);
+    const k = player.duration ? player.currentTime / player.duration : 0;
+    bars.forEach((b, i) => b.classList.toggle('on', i / bars.length < k));
+  };
+  function startVoices(id) {
+    const c = CHAR_BY_ID[id];
+    for (const m of store.msgs[id]) {
+      if (m.type !== 'voice' || m.voice?.status !== 'generating' || S.gen.has(m.id)) continue;
+      S.gen.add(m.id);
+      const age = Date.now() - (m.voice.retry || m.typingFrom || m.ts || 0);
+      (age < 10 * 60000 ? generateVoice(store, c, m) : Promise.reject(new Error('上次未錄完就熄咗頁面')))
+        .catch((e) => {
+          console.warn('[voice]', e);
+          m.voice.status = 'failed';
+          m.voice.error = e?.code === 'response_too_large' ? '段聲太長' : errText(e).replace(/^全部模型都失敗.*/, '服務繁忙');
+          store.saveMessages(id, [m]);
+        })
+        .finally(() => { S.gen.delete(m.id); if (S.active === id) renderMessages(true); });
+    }
+  }
+  function redoVoice(m) {
+    m.voice.status = 'generating';
+    m.voice.retry = Date.now();
+    delete m.voice.error;
+    delete vState.note[m.id];
+    store.saveMessages(S.active, [m]);
+    startVoices(S.active);
+    renderMessages(true);
+  }
+  async function playVoice(mid) {
+    const m = store.msgs[S.active].find((x) => x.id === mid);
+    if (!m || vState.loading === mid) return;
+    if (vState.id === mid) return stopVoice();
+    if (m.voice?.status === 'failed') return redoVoice(m);
+    player.pause();
+    vState.id = '';
+    delete vState.note[mid];
+    try {
+      let url = cachedClip(mid);
+      if (!url) {
+        vState.loading = mid;
+        renderMessages(true);
+        url = await loadClip(store, m).finally(() => { vState.loading = ''; });
+        if (!url) { // 太舊已經清走，或者未存到：當冇錄到，等佢自己決定再唔再錄
+          m.voice.status = 'failed';
+          m.voice.error = '段聲已經唔喺度';
+          store.saveMessages(S.active, [m]);
+          return renderMessages(true);
+        }
+      }
+      player.src = url;
+      vState.id = mid;
+      renderMessages(true);
+      await player.play();
+    } catch (e) {
+      if (vState.id !== mid && vState.id) return; // 已經轉咗播第二段
+      vState.id = '';
+      if (e?.name !== 'AbortError') vState.note[mid] = e?.name === 'NotAllowedError' ? '準備好喇，再撳一下就播。' : '播唔到，再撳一下試吓。';
+      renderMessages(true);
+    }
+  }
+  // 近排嗰幾段先攞定，撳落去即刻有聲（iPhone 要撳完馬上播）
+  function warmVoices(id) {
+    for (const m of store.msgs[id].filter((x) => x.type === 'voice' && x.voice?.saved && !cachedClip(x.id)).slice(-4)) loadClip(store, m).catch(() => {});
+  }
+
   // ── 捲動：喺最底先跟住新訊息；睇緊舊嘢就停喺原位 ──
   const distBottom = () => { const b = $('#messages'); return b.scrollHeight - b.scrollTop - b.clientHeight; };
   function toBottom() { const b = $('#messages'); S.stick = true; S.fresh = 0; b.scrollTop = b.scrollHeight; onScroll(); }
@@ -384,7 +472,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       html += msgHTML(m, prev, byId, list[i + 1]);
       prev = m;
     }
-    if (t) html += `<div class="row her gap typingrow"><div class="bubble">${t === 'photo' ? '📷 揀緊相…' : '<span class="dots"><span></span><span></span><span></span></span>'}</div></div>`;
+    if (t) html += `<div class="row her gap typingrow"><div class="bubble">${t === 'photo' ? '📷 揀緊相…' : t === 'voice' ? '🎙️ 錄緊音…' : '<span class="dots"><span></span><span></span><span></span></span>'}</div></div>`;
     box.innerHTML = html;
     const ob = $('#olderBtn');
     if (ob) ob.onclick = async () => { const h = box.scrollHeight; await store.loadOlder(id); S.stick = false; renderMessages(true); box.scrollTop = box.scrollHeight - h; };
@@ -583,6 +671,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     try {
       const photoCapped = store.photoCapReached();
       const photoGen = store.user.photoGen !== false && !photoCapped && (await photoGenStatus()).ok;
+      const voiceOn = store.user.voiceMsg !== false && (await photoGenStatus()).ok;
       if (special?.kind === 'throwback') {
         // 舊相回憶：send 返同一張相（唔使再生成、唔使錢）
         const t = Date.now();
@@ -606,9 +695,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       }
       const found = await lookNews(c, st, mode, !!(special || seed));
       if (found?.own) seed = `你啱啱睇到「${found.q}」嘅消息（見「啱啱睇到嘅真實消息」），忍唔住想同佢講。講你嘅反應，唔好淨係報料。`;
-      const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, sentAt: special?.kind === 'night' || special?.back ? special.at : 0, photoGen: photoGen && special?.kind !== 'night' && special?.kind !== 'ping', photoCapped, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
+      const res = await generateReply(store, id, mode, pics.map((x) => x.blob), { photoIds: pics.map((x) => x.id), seed, sentAt: special?.kind === 'night' || special?.back ? special.at : 0, photoGen: photoGen && special?.kind !== 'night' && special?.kind !== 'ping', photoCapped, voice: { on: voiceOn, capped: store.voiceCapReached() }, ask: special?.ask || (mode === 'proactive' ? pend?.ask : null) });
       if (found?.searched && found.facts.length && res.count) tagSources(id, found.facts);
       startPhotos(id);
+      startVoices(id);
       stayAwake(st);
       if (duePings && res.count && (mode !== 'proactive' || special?.kind === 'ping')) markPing(st, special, pingT);
       if (special?.kind === 'ping') store.saveChar(id);
@@ -769,6 +859,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   }
 
   function switchTo(id) {
+    stopVoice();
+    warmVoices(id);
     setDraft(null); // 唔好 send 錯俾第二個
     S.active = id;
     S.quote = null;
@@ -1341,7 +1433,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const s = st.settings;
     const u = store.user;
     const panel = (k, inner) => `<section data-panel="${k}" ${k === tab ? '' : 'hidden'}>${inner}</section>`;
-    const html = tabsHTML([['char', '呢個角色'], ['me', '我'], ['photo', '相片'], ['adv', '進階']], tab) + panel('char', `<h3>${esc(c.fullName)} · ${c.age} · ${esc(c.langLabel)}</h3>
+    const html = tabsHTML([['char', '呢個角色'], ['me', '我'], ['photo', '相片、語音'], ['adv', '進階']], tab) + panel('char', `<h3>${esc(c.fullName)} · ${c.age} · ${esc(c.langLabel)}</h3>
       <div class="field"><label for="setName">顯示名</label><input type="text" id="setName" value="${esc(s.displayName)}"></div>
       <div class="field"><label for="setCall">佢點叫你（留空 = 佢自己決定）</label><input type="text" id="setCall" value="${esc(s.callUser)}"></div>
       <h3>性格底座（喺原本性格上微調）</h3>
@@ -1370,7 +1462,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       <p class="note" id="pgStatus">檢查緊連接器…</p>
       <p class="note" id="pgStats"></p>
       <div class="field"><label for="setCap">每日最多幾多張相（0 = 唔限）</label><input type="number" id="setCap" min="0" max="200" value="${Number(u.photoCap) || 0}"></div>
-      <div id="refBox"></div>`) + panel('adv', `
+      <div id="refBox"></div>
+      <h3>語音</h3>
+      <label class="toggle"><span>佢間中會錄語音<small>講晚安、撒嬌、講心事嗰陣先錄，每人每日自己最多 ${PER_DAY} 段；你叫佢錄都得。阿悠、嘉嘉、Kiko 講廣東話，小宁四川話，Hana 日文，Dahye 韓文（有中文意思）。撳先會播，唔會自動出聲。每段大約 US$0.002–0.01，由你嘅 WaveSpeed 帳戶扣。</small></span><input type="checkbox" id="setVoice" ${u.voiceMsg !== false ? 'checked' : ''}></label>
+      <div class="field"><label for="setVoiceCap">六個加埋每日最多幾多段（0 = 唔限）</label><input type="number" id="setVoiceCap" min="0" max="200" value="${Number(u.voiceCap ?? DEFAULT_CAP) || 0}"></div>
+      <p class="note" id="voiceStats"></p>`) + panel('adv', `
       <h3>除錯</h3>
       <label class="toggle"><span>除錯模式<small>開咗之後，長按佢嘅泡泡會有「🔍 點解佢咁講」：睇到佢當時睇咗邊啲記憶、日誌、關係數字，同埋佢改咗啲咩。紀錄只存最近 15 次（每個角色）。</small></span><input type="checkbox" id="setDebug" ${u.debug ? 'checked' : ''}></label>
       <p class="note">${esc(budgetLabel(store.lastBudget[id]) || '上次回覆嘅提示大小：今次開 app 仲未有回覆。')}</p>
@@ -1389,6 +1485,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     body.querySelector('#setConflict').onchange = (e) => { u.conflicts = e.target.value; store.saveUser(); };
     body.querySelector('#setFuzzy').onchange = (e) => { u.fuzzyMemory = e.target.checked; store.saveUser(); };
     body.querySelector('#setCap').onchange = (e) => { u.photoCap = Math.max(0, Math.min(200, Math.round(+e.target.value || 0))); e.target.value = u.photoCap; store.saveUser(); };
+    body.querySelector('#setVoice').onchange = (e) => { u.voiceMsg = e.target.checked; store.saveUser(); };
+    body.querySelector('#setVoiceCap').onchange = (e) => { u.voiceCap = Math.max(0, Math.min(200, Math.round(+e.target.value || 0))); e.target.value = u.voiceCap; store.saveUser(); };
+    const vs = store.voiceStats();
+    body.querySelector('#voiceStats').textContent = `今個月：${vs.count} 段語音，大約 US$${vs.usd.toFixed(3)}（估計）。今日 ${vs.dayCount} 段。每人存低最近 ${KEEP} 段，備份檔唔包聲。`;
     const ps = store.photoStats();
     body.querySelector('#pgStats').textContent = `今個月：${ps.count} 張相${ps.refs ? `＋${ps.refs} 張定妝照候選` : ''}，大約 US$${ps.usd.toFixed(2)}（約 HK$${(ps.usd * 7.8).toFixed(1)}，估計）。今日 ${ps.dayCount} 張。`;
     photoBalance().then((b) => { const el = body.querySelector('#pgStats'); if (el && b != null) el.textContent += ` WaveSpeed 餘額：US$${b.toFixed(2)}${b < 1 ? '（就快用完，可以去 wavespeed.ai 增值）' : ''}`; });
@@ -1579,6 +1679,8 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (img) return openViewer(img.src, store.msgs[S.active].find((x) => x.id === img.closest('.row')?.dataset.id));
       const pk = e.target.closest('[data-pick]');
       if (pk) return pickCard(pk.closest('.row').dataset.id, pk.dataset.pick);
+      const vb = e.target.closest('[data-voice]');
+      if (vb) return playVoice(vb.dataset.voice);
       const rb = e.target.closest('[data-regen]');
       if (rb) {
         const m = store.msgs[S.active].find((x) => x.id === rb.dataset.regen);
@@ -1657,7 +1759,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
         renderMessages(true);
       } else if (act === 'quote') {
         S.quote = m;
-        $('#quoteText').textContent = m.type === 'photo' ? '📷 ' + (m.text || '相片') : m.text;
+        $('#quoteText').textContent = m.type === 'photo' ? '📷 ' + (m.text || '相片') : (m.type === 'voice' ? '🎙️ ' : '') + m.text;
         $('#quotebar').hidden = false;
         $('#input').focus();
       } else if (act === 'copy') navigator.clipboard?.writeText(m.text || '').catch(() => {});
@@ -1694,6 +1796,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (expireStatus(store.user)) store.saveUser();
     renderStatus();
     renderBanner();
+    for (const c of CHARACTERS) startVoices(c.id);
     for (const c of CHARACTERS) startPhotos(c.id); // 接返上次未完成嘅相
     switchTo(CHAR_BY_ID[store.user.activeChar] ? store.user.activeChar : CHARACTERS[0].id);
     setInterval(tick, 400);

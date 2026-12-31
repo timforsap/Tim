@@ -27,6 +27,7 @@ import { selfieNotes } from './lib/selfie.js';
 import { openNotes, applyOpen } from './lib/open.js';
 import { gagNotes } from './lib/gag.js';
 import { boxNotes, applyBox, fillDue, fillMsgs, fillPrompt, applyFill, BOX_FORMAT } from './lib/box.js';
+import { voiceNotes, voiceMode, voiceOf, voiceLine, speakable, markVoice, VOICE_FORMAT } from './lib/say.js';
 import { pastCue } from './lib/past.js';
 import { newsNotes } from './lib/news.js';
 import { playNotes, canonNotes, applyPlayOutput, buildCard, openCard, ensurePlay, PLAY_FORMAT } from './lib/play.js';
@@ -55,7 +56,7 @@ function describe(m, name, byId) {
   let body;
   if (m.type === 'photo' && m.role === 'user') body = `［send 咗張相${m.photoDesc ? `：${m.photoDesc}` : ''}］${m.text ? ' ' + m.text : ''}`;
   else if (m.type === 'photo') body = `［send 咗張相：${m.photo?.scene || ''}］${m.text ? ' ' + m.text : ''}`;
-  else if (m.type === 'voice') body = `［語音：「${m.text}」］`;
+  else if (m.type === 'voice') body = voiceLine(m);
   else if (m.type === 'video') body = `［send 咗條片，片入面：${m.text}］`;
   else if (m.type === 'sticker') body = `［貼圖 ${m.text}］`;
   else if (m.type === 'letter') body = `［時間膠囊信：${str(m.text).slice(0, 200)}］`;
@@ -74,8 +75,9 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   "read_delay_seconds": 整數 2–90（睇到之後幾耐先開始打字）,
   "reaction": "對用戶最後一個訊息加嘅 emoji，大部分時候留空字串",
   "bubbles": [
-    {"kind": "text|photo|sticker", "text": "訊息；photo 就係 caption；sticker 係一兩個 emoji",
-     "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false, "photo_couple": false（拍緊拖先可以）, "photo_by_user": false（只有約會時「用戶幫你影嘅相」先 true）}
+    {"kind": "text|photo|sticker|voice", "text": "訊息；photo 就係 caption；sticker 係一兩個 emoji；voice（「語音」段落寫明可以先用）就係你開口講嘅說話",
+     "quote_last_user": false, "photo_scene": "photo 先填：相入面有咩", "photo_shows_face": false, "photo_flirty": false, "photo_couple": false（拍緊拖先可以）, "photo_by_user": false（只有約會時「用戶幫你影嘅相」先 true）,
+     ${VOICE_FORMAT}}
   ],
   ${TOGETHER}
   ${PEOPLE_FORMAT}
@@ -94,8 +96,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   "opened_up": "你今次講咗自己咩小心事，一句；冇就空",
   "inside_joke": "",
   "user_photo_description": "如果用戶最新訊息係相，客觀描述相入面有咩；否則空"
-}
-呢個版本冇語音：唔好用 kind "voice"。`;
+}`;
 
 export async function generateReply(store, charId, mode, images, extra = {}) {
   const sample = await getSample();
@@ -155,6 +156,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'news', label: '最新消息', text: newsNotes(st), cap: true },
       { key: 'selfie', label: '自拍', text: extra.photoCapped ? '' : selfieNotes(c, st, all) },
       { key: 'photocap', label: '相片額度', text: extra.photoCapped ? '# 相片\n今日相片額度已經用晒：今日唔好 send photo。用戶叫你 send 相，就用你性格講今日影夠喇、聽日先（唔好講額度、系統）。' : '' },
+      { key: 'voice', label: '語音', text: voiceNotes(c, st, store.user, { ...extra.voice, mode, msgs }) },
       { key: 'chat', label: `對話（${msgs.length} 個泡泡）`, text: `# 對話紀錄（最近 ${msgs.length} 個泡泡，舊到新）\n${msgs.map((m) => describe(m, c.name, byId)).join('\n')}` },
       { key: 'image', label: '相', text: !images?.length ? '' : images.length === 1 ? '（用戶最新嗰張相附喺呢個訊息，你睇得到。）' : `（用戶最新嗰 ${images.length} 張相依次附喺呢個訊息，你全部睇得到；user_photo_description 每張都寫埋。）` },
       { key: 'video', label: '片', text: msgs.slice(-12).some((m) => m.type === 'video') ? '「send 咗條片」= 佢真係 send 咗，你亦由頭睇到尾。對片入面具體嘅嘢有反應（笑、寸、讚、追問一個細節），可以自然補少少睇片嘅感覺，但唔好作佢冇寫嘅大事。**唔准**話開唔到、睇唔到、得文字、叫佢再 send 或者懷疑真假。如果係你或者挑戰要佢交嘅，即當交咗，唔好再追。' : '' },
@@ -188,7 +190,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     newCard = buildCard(extra.ask, out.play?.ask);
   }
   const debugOn = !!store.user.debug;
-  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, photoGen: !!extra.photoGen, photoIds: extra.photoIds || [], sentAt: extra.sentAt, card, newCard, freeGame: !!extra.ask?.free, usedNote, dbgId: debugOn ? dbg.id : null });
+  const count = applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs: used.msgs, voice: voiceMode(c, st, store.user, { ...extra.voice, mode, msgs: used.msgs }), photoGen: !!extra.photoGen, photoIds: extra.photoIds || [], sentAt: extra.sentAt, card, newCard, freeGame: !!extra.ask?.free, usedNote, dbgId: debugOn ? dbg.id : null });
   dbg.after = snapshot(st);
   dbg.out = summarizeOut(out);
   dbg.raw = JSON.stringify(out).slice(0, 6000);
@@ -216,7 +218,7 @@ function summarizeOut(out) {
   };
 }
 
-function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, photoGen, photoIds = [], sentAt = 0, card, newCard, freeGame, usedNote, dbgId }) {
+function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs, voice = '', photoGen, photoIds = [], sentAt = 0, card, newCard, freeGame, usedNote, dbgId }) {
   const now = Date.now();
   const leave = allowLeave && out.left_on_read === true;
   const all = store.msgs[c.id];
@@ -243,6 +245,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
 
   let t = sentAt && mode === 'proactive' ? sentAt : readAt; // 半夜嗰句：時間係嗰晚
   let count = 0;
+  let spoke = false; // 每次最多一段語音
   // 佢講「我唔追」：剔走；佢自己先提到「追」，或者成個回覆得呢句，就留返
   const saidChase = mode !== 'proactive' && /追|chas/i.test(lastUser?.text || '');
   const clean = (b) => (saidChase || b?.kind === 'photo' ? str(b?.text) : dropLeak(str(b?.text))).trim();
@@ -265,12 +268,18 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
       if (hairOf(c, st) && (m.photo.showsFace || m.photo.byUser)) m.photo.hair = hairOf(c, st);
       if (photoGen) m.photo.status = 'generating'; // app.js 會經 WaveSpeed 連接器生成
       typing = { kind: 'photo', ms: photoGen ? rand(30000, 75000) : rand(12000, 30000) };
+    } else if (b?.kind === 'voice' && voice && !spoke && (m.voice = voiceOf(c, b, voice))) {
+      m.type = 'voice';
+      m.text = speakable(text);
+      spoke = true;
+      typing = { kind: 'voice', ms: rand(6000, 12000) };
     } else if (kind === 'sticker') {
       if (!text) continue;
       m.type = 'sticker';
       typing = { kind: 'typing', ms: rand(800, 2000) };
     } else {
       if (!text) continue;
+      delete m.voice;
       typing = { kind: 'typing', ms: clamp((text.length / rand(4, 9)) * 1000, 900, 12000) };
     }
     if (b.quote_last_user && lastUser && mode !== 'proactive') m.quoteId = lastUser.id;
@@ -302,6 +311,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   for (const mm of Array.isArray(out.new_memories) ? out.new_memories : []) {
     if (mm?.text) addMemory(st, { text: str(mm.text), category: str(mm.category) || 'fact', importance: clamp(mm.importance, 1, 5), keywords: str(mm.keywords), cues: str(mm.cues), feeling: str(mm.feeling), source: str(mm.source), core: mm.core === true, replaces: str(mm.replaces), follow_up_date: str(mm.follow_up_date) }, uid8);
   }
+  if (spoke) markVoice(st, now);
   if (count) applyPing(st, out, now);
   for (const mm of applyDateOutput(st, out, store.user)) addMemory(st, mm, uid8);
   for (const mm of applyHumanOutput(st, out, store.user)) addMemory(st, mm, uid8);

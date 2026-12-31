@@ -85,6 +85,10 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .voice .tx { font-size: 11px; color: var(--accent); padding: 2px 4px; }
 .transcript { font-size: 13px; color: #c8d2d8; margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 5px; }
 
+.transcript .zh { margin-top: 4px; color: var(--muted); }
+.voice.pending { opacity: .6; }
+.voice.pending .wave i { animation: blink 1.2s infinite; }
+
 .typingrow .bubble { color: var(--muted); font-size: 13px; }
 .dots span { display: inline-block; width: 6px; height: 6px; margin: 0 1.5px; background: var(--muted); border-radius: 50%; animation: blink 1.2s infinite; }
 .dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
