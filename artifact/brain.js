@@ -132,7 +132,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
     used = { msgs, memories, archive };
     return [
       { key: 'intro', label: '開場', text: '你而家扮演以下角色，同用戶喺手機 messaging app 傾偈。全程保持角色。' },
-      { key: 'persona', label: '性格', text: personaBlock(c, { voice: false, stages: false }) },
+      { key: 'persona', label: '性格', text: personaBlock(c, { voice: 'live', stages: false }) },
       { key: 'dynamic', label: '而家、今日、摘要、記憶', text: dynamicBlock({ c, st, user: store.user, pres, world: WORLD, memories, voiceAvailable: [], mode, gapMs, voice: false, recent: msgs, seed: extra.seed, allowLeave, archive, stageOverride }) },
       { key: 'bond', label: '關係', text: bondNotes(c, ensureBond(st), store.user, mode), cap: true },
       { key: 'play', label: '章節、遊戲、拍拖', text: playNotes(c, st, card, mode, store.user) },
@@ -364,7 +364,7 @@ export async function lifeTick(store, charId) {
   if (busy?.ended) addMemory(st, { text: `我忙完「${busy.ended.title}」`, category: 'my_life', importance: 3 }, uid8);
   const busyText = st.busy ? `你呢排好忙：「${st.busy.title}」${st.busy.desc}（第 ${st.busy.day}/${st.busy.days} 日）→ 計劃同 overrides 要反映（夜晚都要做嘢）。` : busy?.ended ? `你今日終於忙完「${busy.ended.title}」，鬆咗一口氣。` : '';
   const prompt = `你係以下角色。真實時間過咗，你嘅生活繼續行。
-${personaBlock(c, { voice: false, stages: false })}
+${personaBlock(c, { voice: 'live', stages: false })}
 
 而家係 ${hk.date}（星期${'日一二三四五六'[hk.dow]}）${hk.time}。上次更新：${st.life.lastTick ? new Date(st.life.lastTick).toISOString().slice(0, 10) : '開始'}。
 你今日原本嘅作息：${dayPlan(c)}。計劃、小事、日記都要夾呢個表（返邊更就係邊更）；overrides 淨係寫真係唔同嘅安排，唔好將返工時間寫成瞓覺，夜更後要瞓返；activity 會直接顯示俾佢睇，唔好出現「用戶」兩個字，同佢見面唔使寫入 overrides。聽日作息：${dayPlan(c, Date.now() + 86400000)}。
@@ -539,7 +539,7 @@ export async function maybeSeason(store, charId) {
   const promises = st.userPromises.filter((p) => p.status === 'open').slice(-8).map((p) => p.text + (p.due ? `（${p.due}）` : ''));
   const mems = (st.memories || []).filter((m) => !m.outdated && (m.importance || 0) >= 3).slice(-40).map((m) => str(m.text).slice(0, 100));
   const list = (t, l) => (l.length ? `\n# ${t}\n${l.map((x) => `- ${x}`).join('\n')}\n` : '');
-  const ctx = `${personaBlock(c, { voice: false, stages: false })}
+  const ctx = `${personaBlock(c, { voice: 'live', stages: false })}
 
 # 你哋而家
 關係：${BOND_STAGES[st.stage]?.label || ''}
