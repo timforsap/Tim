@@ -208,6 +208,3 @@ OMNIVOICE_URL=http://localhost:8000 npm run voices
 - 揀咗定妝照就用嚟做頭像；設定顯示今個月相片開支（估計）同 WaveSpeed 餘額，可以設每日上限。
 - 冇背景 worker：佢瞓緊時你 send 嘅訊息，要你開住 app 或者下次打開、佢醒咗先會覆；主動訊息喺你打開嗰個角色時先可能出現。
 - 你 send 嘅相會上傳做 artifact asset，再俾 Claude 睇。
-
-## 離婚模擬器（獨立小遊戲）
-`divorce/index.html`，同朋友 App 無關，一個檔案就係成個遊戲。預設老婆係美玲（全職主婦，三個女，把口好毒），另外有四個揀。揀老婆同嗌交原因，由 Claude 即時扮老婆；氹得返就和好，氹唔返就分身家簽紙。要喺 claude.ai artifact 行，聲明 `sample`、`db`、`user`；進度同婚姻紀錄存喺你私人嘅 db。
