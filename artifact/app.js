@@ -14,7 +14,7 @@ import { crowdNow } from './lib/crowd.js';
 import { heartBusy, heartDue, hurtList, dropHurt } from './lib/heart.js';
 import { generateVoice, loadClip, cachedClip } from './voicegen.js';
 import { youText, fromYou } from './lib/you.js';
-import { PER_DAY, DEFAULT_CAP, KEEP } from './lib/say.js';
+import { PER_DAY, DEFAULT_CAP, KEEP, STARS } from './lib/say.js';
 import { photoGenStatus, photoBalance, generateCharPhoto, resumeCharPhoto, generateRefCandidates, pickRef, errText } from './photogen.js';
 import { dueHumanSpecial, markHumanDone, occasionExtra, ensureHuman, TEACH } from './lib/human.js';
 import { budgetLabel } from './lib/budget.js';
@@ -362,7 +362,13 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const note = vState.note[m.id] || (v.status === 'failed' ? `錄唔到${v.error ? '：' + v.error : ''}，撳 ↻ 再試` : '');
     return `${row}<div class="transcript">${escRaw(m.text)}${v.zh ? `<div class="zh">${esc(v.zh)}</div>` : ''}</div>${note ? `<div class="genfail">${esc(note)}</div>` : ''}`;
   }
-  function stopVoice() { player.pause(); if (vState.id) { vState.id = ''; renderMessages(true); } }
+  // 對話同「佢嘅聲」分頁一齊更新
+  function paintVoice() {
+    renderMessages(true);
+    const box = $('#voiceTab');
+    if (box && !$('#sheet').hidden) box.innerHTML = voiceTabHTML();
+  }
+  function stopVoice() { player.pause(); if (vState.id) { vState.id = ''; paintVoice(); } }
   player.onended = player.onerror = stopVoice;
   player.ontimeupdate = () => {
     const bars = document.querySelectorAll(`[data-voice="${vState.id}"] ~ .wave i`);
@@ -382,7 +388,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
           m.voice.error = e?.code === 'response_too_large' ? '段聲太長' : errText(e).replace(/^全部模型都失敗.*/, '服務繁忙');
           store.saveMessages(id, [m]);
         })
-        .finally(() => { S.gen.delete(m.id); if (S.active === id) renderMessages(true); });
+        .finally(() => { S.gen.delete(m.id); if (S.active === id) paintVoice(); });
     }
   }
   function redoVoice(m) {
@@ -392,13 +398,17 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     delete vState.note[m.id];
     store.saveMessages(S.active, [m]);
     startVoices(S.active);
-    renderMessages(true);
+    paintVoice();
   }
   async function playVoice(mid) {
-    const m = store.msgs[S.active].find((x) => x.id === mid);
+    let m = store.msgs[S.active].find((x) => x.id === mid) || store.archiveFor(S.active).find((x) => x.id === mid);
     if (!m || vState.loading === mid) return;
     if (vState.id === mid) return stopVoice();
-    if (m.voice?.status === 'failed') return redoVoice(m);
+    if (m.voice?.status === 'failed') {
+      const id = S.active;
+      m = await ensureLoaded(id, mid); // 好舊嗰段：載返對話先改得
+      return m && S.active === id ? redoVoice(m) : null;
+    }
     player.pause();
     vState.id = '';
     delete vState.note[mid];
@@ -406,26 +416,64 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       let url = cachedClip(mid);
       if (!url) {
         vState.loading = mid;
-        renderMessages(true);
+        paintVoice();
         url = await loadClip(store, m).finally(() => { vState.loading = ''; });
         if (!url) { // 太舊已經清走，或者未存到：當冇錄到，等佢自己決定再唔再錄
           m.voice.status = 'failed';
           m.voice.error = '段聲已經唔喺度';
           store.saveMessages(S.active, [m]);
-          return renderMessages(true);
+          return paintVoice();
         }
       }
       player.src = url;
       vState.id = mid;
-      renderMessages(true);
+      paintVoice();
       await player.play();
     } catch (e) {
       if (vState.id !== mid && vState.id) return; // 已經轉咗播第二段
       vState.id = '';
       if (e?.name !== 'AbortError') vState.note[mid] = e?.name === 'NotAllowedError' ? '準備好喇，再撳一下就播。' : '播唔到，再撳一下試吓。';
-      renderMessages(true);
+      paintVoice();
     }
   }
+  // 🖼️ 入面嘅「佢嘅聲」
+  const vTab = { star: false, shown: 30 };
+  const voicesOf = (id) => store.archiveFor(id).filter((m) => m.type === 'voice' && m.role === 'char' && m.deliverAt <= Date.now()).reverse();
+  function voiceTabHTML() {
+    const st = store.chars[S.active];
+    const all = voicesOf(S.active);
+    if (!all.length) return '<div class="empty">仲未有語音。同佢講「錄段聲俾我聽」，或者等佢自己錄。</div>';
+    const keep = new Set(st.voiceKeep || []);
+    const list = vTab.star ? all.filter((m) => keep.has(m.id)) : all;
+    const card = (m) => `<div class="card vcard" data-vid="${m.id}">${voiceHTML(m)}<div class="vfoot"><span class="s">${esc(fmtDay(m.deliverAt))} ${fmtTime(m.deliverAt)}</span><button type="button" class="mini" data-vgo>返去嗰句</button><button type="button" class="vstar" data-vstar aria-pressed="${keep.has(m.id)}" aria-label="${keep.has(m.id) ? '取消收藏' : '收藏'}">${keep.has(m.id) ? '⭐' : '☆'}</button></div></div>`;
+    return `<div class="vbar"><button type="button" class="mini" data-vf="" aria-pressed="${!vTab.star}">全部 ${all.length}</button><button type="button" class="mini" data-vf="1" aria-pressed="${vTab.star}">⭐ 收藏 ${all.filter((m) => keep.has(m.id)).length}</button></div>`
+      + (vTab.msg ? `<p class="note" role="status">${esc(vTab.msg)}</p>` : '')
+      + (list.length ? list.slice(0, vTab.shown).map(card).join('') : '<div class="empty">撳 ☆ 就可以收藏一段。</div>')
+      + (list.length > vTab.shown ? '<button type="button" class="btn ghost" data-vmore>睇多啲</button>' : '')
+      + `<p class="note">存低最近 ${KEEP} 段；⭐ 咗嗰啲唔會清走，每人最多 ${STARS} 段。聽返唔使錢。</p>`;
+  }
+  function onVoiceTab(e) {
+    const id = S.active;
+    const b = e.target.closest('button');
+    if (!b) return;
+    vTab.msg = '';
+    if (b.dataset.voice) return playVoice(b.dataset.voice);
+    const mid = b.closest('[data-vid]')?.dataset.vid;
+    if ('vgo' in b.dataset) return jumpTo(id, mid);
+    if ('vmore' in b.dataset) vTab.shown += 30;
+    else if ('vf' in b.dataset) Object.assign(vTab, { star: !!b.dataset.vf, shown: 30 });
+    else if ('vstar' in b.dataset) {
+      const st = store.chars[id];
+      const keep = st.voiceKeep || [];
+      if (keep.includes(mid)) st.voiceKeep = keep.filter((x) => x !== mid);
+      else if (!(st.voiceClips || []).includes(mid)) vTab.msg = '呢段聲已經清走或者未錄到，收藏唔到。撳 ↻ 重錄咗先啦。';
+      else if (keep.length >= STARS) vTab.msg = `最多收藏 ${STARS} 段，取消一段先啦。`;
+      else st.voiceKeep = [...keep, mid];
+      store.saveChar(id);
+    }
+    paintVoice();
+  }
+
   // 近排嗰幾段先攞定，撳落去即刻有聲（iPhone 要撳完馬上播）
   function warmVoices(id) {
     for (const m of store.msgs[id].filter((x) => x.type === 'voice' && x.voice?.saved && !cachedClip(x.id)).slice(-4)) loadClip(store, m).catch(() => {});
@@ -897,7 +945,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
   function openAlbum(tab = 'photos') {
     const c = CHAR_BY_ID[S.active];
     const st = ensureTogether(store.chars[c.id]);
-    const T = [['photos', '相片'], ['byme', '你幫佢影'], ['life', '佢嘅生活']];
+    const T = [['photos', '相片'], ['byme', '你幫佢影'], ['voice', '佢嘅聲'], ['life', '佢嘅生活']];
     const tabs = tabsHTML(T, tab);
     let body = '';
     const herPhotos = store.archiveFor(c.id).filter((m) => m.deliverAt <= Date.now() && m.type === 'photo' && m.role === 'char' && !m.photo?.throwback);
@@ -919,6 +967,9 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     } else if (tab === 'byme') {
       const mine = herPhotos.filter((m) => m.photo?.byUser);
       body = mine.length ? byMonth(mine) : '<div class="empty">約會嗰陣「你幫佢影」嘅相會喺度。約佢出街先啦。</div>';
+    } else if (tab === 'voice') {
+      Object.assign(vTab, { star: false, shown: 30, msg: '' });
+      body = `<div id="voiceTab">${voiceTabHTML()}</div>`;
     } else {
       const L = st.life;
       if (st.lowPoint) body += `<div class="card low"><div class="t">😮‍💨 佢最近：${esc(st.lowPoint.title)}</div><div class="s">第 ${st.lowPoint.day}/${st.lowPoint.days} 日</div></div>`;
@@ -937,7 +988,11 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       if (st.insideJokes.length) body += `<h3>你哋嘅笑話</h3>${st.insideJokes.slice(-10).map((s) => `<div class="card">${esc(s)}</div>`).join('')}`;
       body += `<h3>佢嘅日記</h3>${atLeast(st, 60) ? (L.diary.length ? L.diary.slice(-14).reverse().map((d) => `<div class="card"><div class="s">${esc(d.date)}</div>${esc(d.text)}</div>`).join('') : '<div class="empty">仲未有</div>') : '<div class="lock">🔒 佢未肯俾你睇日記。再熟啲先。</div>'}`;
     }
-    openSheet(`${st.settings.displayName} · 相簿`, tabs + body);
+    openSheet(`${st.settings.displayName} · ${tab === 'voice' ? '佢嘅聲' : '相簿'}`, tabs + body);
+    if (tab === 'voice') {
+      $('#voiceTab').onclick = onVoiceTab;
+      for (const m of voicesOf(c.id).slice(0, 4)) if (m.voice?.saved) loadClip(store, m).catch(() => {});
+    }
     $('#sheetBody').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openAlbum(b.dataset.tab)));
     const dlps = [...$('#sheetBody').querySelectorAll('[data-dlp]')];
     dlps.forEach((b) => (b.onclick = async () => {
@@ -1322,7 +1377,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const now = Date.now();
     q = q.trim().toLowerCase();
     if (!q) return [];
-    return store.archiveFor(id).filter((m) => m.deliverAt <= now && `${m.text || ''} ${m.photoDesc || ''}`.toLowerCase().includes(q)).reverse();
+    return store.archiveFor(id).filter((m) => m.deliverAt <= now && `${m.text || ''} ${m.photoDesc || ''} ${m.voice?.zh || ''}`.toLowerCase().includes(q)).reverse();
   }
   function renderFind(id, q) {
     const out = $('#findOut');
@@ -1336,7 +1391,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       return `${from ? '…' : ''}${escRaw(t.slice(from, i))}<mark>${escRaw(t.slice(i, end))}</mark>${escRaw(t.slice(end, end + 50))}${t.length > end + 50 ? '…' : ''}`;
     };
     out.innerHTML = !q.trim() ? '' : !hits.length ? '<div class="empty">搵唔到。試吓短啲或者第二個講法。</div>'
-      : `<p class="note">${hits.length} 句${hits.length > 60 ? '，顯示最近 60 句' : ''}，撳一句跳返去。</p>` + hits.slice(0, 60).map((m) => `<button type="button" class="card hit" data-go="${m.id}"><span class="s">${m.role === 'user' ? '你' : esc(name)} · ${esc(fmtDay(m.deliverAt))} ${fmtTime(m.deliverAt)}</span><span class="hittext">${m.type === 'photo' ? '📷 ' : ''}${mark((m.text || '').toLowerCase().includes(q.trim().toLowerCase()) ? m.text : m.photoDesc || '')}</span></button>`).join('');
+      : `<p class="note">${hits.length} 句${hits.length > 60 ? '，顯示最近 60 句' : ''}，撳一句跳返去。</p>` + hits.slice(0, 60).map((m) => `<button type="button" class="card hit" data-go="${m.id}"><span class="s">${m.role === 'user' ? '你' : esc(name)} · ${esc(fmtDay(m.deliverAt))} ${fmtTime(m.deliverAt)}</span><span class="hittext">${m.type === 'photo' ? '📷 ' : m.type === 'voice' ? '🎙️ ' : ''}${mark([m.text, m.photoDesc, m.voice?.zh].find((t) => (t || '').toLowerCase().includes(q.trim().toLowerCase())) || m.text || '')}</span></button>`).join('');
     out.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => jumpTo(id, b.dataset.go)));
   }
   // 太舊嘅未載入：逐份載返
@@ -1491,7 +1546,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     body.querySelector('#setVoice').onchange = (e) => { u.voiceMsg = e.target.checked; store.saveUser(); };
     body.querySelector('#setVoiceCap').onchange = (e) => { u.voiceCap = Math.max(0, Math.min(200, Math.round(+e.target.value || 0))); e.target.value = u.voiceCap; store.saveUser(); };
     const vs = store.voiceStats();
-    body.querySelector('#voiceStats').textContent = `今個月：${vs.count} 段語音，大約 US$${vs.usd.toFixed(3)}（估計）。今日 ${vs.dayCount} 段。每人存低最近 ${KEEP} 段，備份檔唔包聲。`;
+    body.querySelector('#voiceStats').textContent = `今個月：${vs.count} 段語音，大約 US$${vs.usd.toFixed(3)}（估計）。今日 ${vs.dayCount} 段。每人存低最近 ${KEEP} 段，⭐ 收藏嗰啲唔會清走；喺 🖼️ →「佢嘅聲」聽返。備份檔唔包聲。`;
     const ps = store.photoStats();
     body.querySelector('#pgStats').textContent = `今個月：${ps.count} 張相${ps.refs ? `＋${ps.refs} 張定妝照候選` : ''}，大約 US$${ps.usd.toFixed(2)}（約 HK$${(ps.usd * 7.8).toFixed(1)}，估計）。今日 ${ps.dayCount} 張。`;
     photoBalance().then((b) => { const el = body.querySelector('#pgStats'); if (el && b != null) el.textContent += ` WaveSpeed 餘額：US$${b.toFixed(2)}${b < 1 ? '（就快用完，可以去 wavespeed.ai 增值）' : ''}`; });

@@ -4,7 +4,7 @@
 import { CHARACTERS } from './lib/characters.js';
 import { hkNow } from './lib/time.js';
 import { pruneMemories } from './lib/memory.js';
-import { DEFAULT_CAP } from './lib/say.js';
+import { DEFAULT_CAP, staleClips } from './lib/say.js';
 import { toPortable, parsePortable } from './lib/backup.js';
 
 export const CHUNK = 120;
@@ -368,7 +368,9 @@ export class Store {
     await this.clips().doc(id).set({ char: charId, at: Date.now(), b64 });
     const st = this.chars[charId];
     st.voiceClips = [...(st.voiceClips || []).filter((x) => x !== id), id];
-    for (const old of st.voiceClips.splice(0, Math.max(0, st.voiceClips.length - keep))) this.clips().doc(old).delete().catch((e) => console.warn('[clip]', e));
+    const old = staleClips(st.voiceClips, st.voiceKeep, keep);
+    st.voiceClips = st.voiceClips.filter((x) => !old.includes(x));
+    for (const x of old) this.clips().doc(x).delete().catch((e) => console.warn('[clip]', e));
     this.saveChar(charId);
     return true;
   }
@@ -500,6 +502,10 @@ export class Store {
       if (!x) continue;
       const st = migrateChar(c, x.state);
       st.pending = null;
+      // 聲檔唔喺備份入面：而家存緊嗰啲照計，唔好變咗冇人理
+      const cur = this.chars[c.id];
+      st.voiceClips = [...new Set([...(st.voiceClips || []), ...(cur?.voiceClips || [])])];
+      st.voiceKeep = [...new Set([...(st.voiceKeep || []), ...(cur?.voiceKeep || [])])];
       const msgs = x.messages.map((m, i) => ({ ...m, id: m.id || uid8(), n: i }));
       st.msgCount = msgs.length;
       this.chars[c.id] = st;

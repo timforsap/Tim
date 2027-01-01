@@ -86,6 +86,12 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .transcript { font-size: 13px; color: #c8d2d8; margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 5px; }
 
 .transcript .zh { margin-top: 4px; color: var(--muted); }
+#voiceTab .vbar { display: flex; gap: 8px; margin-bottom: 10px; }
+#voiceTab .mini { font-size: 12.5px; min-height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--line); background: transparent; color: var(--muted); }
+#voiceTab .mini[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.vfoot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.vfoot .s { flex: 1; }
+.vstar { font-size: 18px; min-width: 40px; min-height: 36px; background: none; border: 0; color: var(--muted); }
 .voice.pending { opacity: .6; }
 .voice.pending .wave i { animation: blink 1.2s infinite; }
 
