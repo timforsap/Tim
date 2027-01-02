@@ -1,7 +1,7 @@
 // 真實相片（claude.ai 版）：經你喺 claude.ai 加咗嘅 WaveSpeed 連接器生成。
 // 流程同 server 版一樣：有定妝照就用 edit 模型跟住張臉畫；唔出樣嘅相唔帶參考；四個模型依次試。
 // 相用 base64 返嚟，存喺你私人嘅 artifact 儲存（assets），唔經任何外部網址。
-import { MODEL_INFO, DEFAULT_CHAIN, buildImagePrompt, refPrompt, promptWithAvoid, modelPrice } from './lib/photoprompt.js';
+import { MODEL_INFO, DEFAULT_CHAIN, buildImagePrompt, pickShot, refPrompt, promptWithAvoid, modelPrice } from './lib/photoprompt.js';
 
 export const SERVER = 'Wavespeed MCP';
 const NO_CACHE = { cache: false };
@@ -55,23 +55,22 @@ function b64ToBlob(b64, type = 'image/jpeg') {
   return new Blob([u], { type });
 }
 
-// 縮細做參考相（data URI）：連接器每次輸入上限 1 MiB。src = Blob 或者 /_blob/ 網址（同源，canvas 讀得返）
-export async function toDataUri(src, max = 640, q = 0.86) {
-  let img;
-  if (src instanceof Blob) img = await createImageBitmap(src);
-  else {
-    img = new Image();
-    img.src = src;
-    await img.decode();
-  }
-  const w = img.width || img.naturalWidth, h = img.height || img.naturalHeight;
-  const k = Math.min(1, max / Math.max(w, h));
+// 參考相淨係畀塊面：剪出嚟縮細，放喺空白底中間。成張畀，模型會連構圖、頭位、手臂都照抄（張張一樣角度）。
+// 定妝照係大頭相（refPrompt），塊面一定喺上半部中間。
+export async function faceCard(src) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const [cw, ch] = [w * 0.66, h * 0.6];
+  const k = 300 / Math.max(cw, ch);
   const cv = document.createElement('canvas');
-  cv.width = Math.round(w * k);
-  cv.height = Math.round(h * k);
-  cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-  img.close?.();
-  return cv.toDataURL('image/jpeg', q);
+  cv.width = cv.height = 640;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#ececec';
+  g.fillRect(0, 0, 640, 640);
+  g.drawImage(img, w * 0.12, 0, cw, ch, (640 - cw * k) / 2, (640 - ch * k) / 2, cw * k, ch * k);
+  return cv.toDataURL('image/jpeg', 0.92);
 }
 
 // 定妝照只存 asset id（db 唔放相）；用嗰陣先由 asset 讀返、縮細，留喺記憶體
@@ -79,12 +78,12 @@ const refCache = new Map(); // assetId -> data URI
 async function refDataUri(store, cid) {
   const r = store.refs[cid];
   if (!r?.assetId) return null;
-  if (!refCache.has(r.assetId)) refCache.set(r.assetId, await toDataUri(r.url || '/_blob/' + r.assetId));
+  if (!refCache.has(r.assetId)) refCache.set(r.assetId, await faceCard(r.url || '/_blob/' + r.assetId));
   return refCache.get(r.assetId);
 }
 
-// 等一個 prediction 完成，返回 Blob
-async function waitPrediction(mcp, first, until) {
+// 等一個 prediction 完成，返回 base64
+async function waitRaw(mcp, first, until) {
   let p = first;
   while (!p.done) {
     if (Date.now() > until) throw new Error('等太耐');
@@ -93,9 +92,18 @@ async function waitPrediction(mcp, first, until) {
   }
   if (p.status && p.status !== 'completed') throw new Error(`${p.status}${p.error ? '：' + p.error : ''}`);
   const out = p.outputs?.[0];
-  if (!out) throw new Error(p.error || '冇圖');
+  if (!out) throw new Error(p.error || '冇結果');
   if (/^https?:\/\//.test(out)) throw new Error('返咗網址而唔係 base64');
-  return b64ToBlob(out);
+  return out;
+}
+const waitPrediction = async (mcp, first, until) => b64ToBlob(await waitRaw(mcp, first, until));
+
+// 語音用：跑一個模型，返 base64
+export async function runRaw(model, input) {
+  const mcp = await getMcp();
+  if (!mcp) throw Object.assign(new Error('用唔到連接器'), { code: 'capability_disabled' });
+  const r = await mcp.callTool(SERVER, 'run_model', { model, input: { ...input, enable_base64_output: true }, wait_seconds: 60 }, NO_CACHE);
+  return waitRaw(mcp, parse(r.payload), Date.now() + 2 * 60000);
 }
 
 async function runOne(model, input, onSubmit) {
@@ -129,7 +137,11 @@ async function runChain(prompt, ref, onSubmit) {
 export async function generateCharPhoto(store, c, m) {
   let ref = null;
   if (m.photo.showsFace) ref = await refDataUri(store, c.id).catch((e) => (console.warn('[ref]', e), null)); // 唔出樣嘅相唔帶參考，否則模型會畫埋張臉
-  const prompt = promptWithAvoid(buildImagePrompt(c, m.photo, { withRef: !!ref }));
+  if (m.photo.showsFace) { // 每次（重試都係）派一個近排未用過嘅鏡頭
+    const recent = (store.msgs[c.id] || []).filter((x) => x !== m && x.photo?.shot).map((x) => x.photo.shot);
+    m.photo.shot = pickShot(m.photo, m.photo.shot ? [...recent, m.photo.shot] : recent);
+  }
+  const prompt = promptWithAvoid(buildImagePrompt(c, m.photo, { withRef: !!ref, card: true }));
   const { blob, model } = await runChain(prompt, ref, (pred) => {
     m.photo.pred = { ...pred, at: Date.now() };
     store.saveMessages(c.id, [m]);
@@ -153,6 +165,8 @@ async function finish(store, c, m, blob, model) {
   m.photo.assetId = up.assetId;
   m.photo.model = model;
   m.photo.status = 'done';
+  delete m.photo.redo;
+  delete m.photo.redoError;
   delete m.photo.pred;
   store.saveMessages(c.id, [m]);
   return up.url;
@@ -171,7 +185,7 @@ export async function generateRefCandidates(store, c, n = 1) {
     store.addPhotoCost(modelPrice(r.value.model), { ref: true });
     const up = await store.uploadPhoto(r.value.blob);
     if (!up) throw new Error('存唔到相（呢個畫面冇儲存空間）');
-    items.push({ ...up, small: await toDataUri(r.value.blob) });
+    items.push(up);
   }
   if (!items.length) {
     const e = results.find((r) => r.status === 'rejected')?.reason;
@@ -184,7 +198,6 @@ export async function generateRefCandidates(store, c, n = 1) {
 export function pickRef(store, cid, i) {
   const it = store.refCands[cid]?.[i];
   if (!it) return false;
-  refCache.set(it.assetId, it.small);
   store.setRef(cid, { url: it.url, assetId: it.assetId, at: Date.now() });
   return true;
 }

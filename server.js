@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
 import { CHARACTERS, CHAR_BY_ID, stageFor } from './lib/characters.js';
+import { atLeast, unlockCfg } from './lib/unlock.js';
 import * as db from './lib/store.js';
 import { presence, STATUS_LABEL } from './lib/presence.js';
 import { generateReply, lifeTick, maybeSummarize } from './lib/brain.js';
@@ -10,6 +11,8 @@ import { VOICE_DIR } from './lib/voice.js';
 import { imageGenEnabled, hasRef, generateRefCandidates, listRefCandidates, pickRef, REF_DIR } from './lib/photos.js';
 import { hkNow } from './lib/time.js';
 import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusHint, FEEDBACK_REASONS } from './lib/extras.js';
+
+unlockCfg.byStage = false;
 
 db.load();
 const app = express();
@@ -223,7 +226,7 @@ app.get('/api/chat/:id/album', (req, res) => {
   const st = db.get().characters[c.id];
   const now = Date.now();
   const photos = st.messages.filter((m) => m.type === 'photo' && m.deliverAt <= now).map(publicMessage).reverse();
-  const diaryUnlocked = st.affinity >= 60;
+  const diaryUnlocked = atLeast(st, 60);
   res.json({
     photos,
     life: {
@@ -327,7 +330,7 @@ app.put('/api/user', (req, res) => {
   if (typeof b.name === 'string' && b.name.trim()) s.user.name = b.name.trim().slice(0, 30);
   if (typeof b.job === 'string') s.user.job = b.job.slice(0, 200);
   if (typeof b.birthday === 'string') s.user.birthday = b.birthday.slice(0, 20);
-  if (['normal', 'ot', 'oncall', 'off', 'sick'].includes(b.status)) {
+  if (['normal', 'meeting', 'ot', 'oncall', 'off', 'sick'].includes(b.status)) {
     s.user.status = b.status;
     s.user.statusSince = Date.now();
   }
