@@ -9,6 +9,7 @@ import { lookup, ownTopic, newsCount, DAILY_CAP } from './lib/news.js';
 import { userAge, ageOf, heightOf } from './lib/body.js';
 import { generateReply, lifeTick, maybeSummarize, maybeJournal, maybeConsolidate, maybeSeason, maybeStale, maybeBox, getSample } from './brain.js';
 import { nearOn, nearInput, endNear } from './lib/nearby.js';
+import { arriveInput, arriveOffer, clearArrive } from './lib/arrive.js';
 import { stealOn } from './lib/steal.js';
 import { crowdNow } from './lib/crowd.js';
 import { heartBusy, heartDue, hurtList, dropHurt } from './lib/heart.js';
@@ -538,7 +539,15 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const d = liveDate(ensureTogether(st));
     const bar = $('#datebar');
     const near = !d && nearOn(st);
-    bar.hidden = !d && !near;
+    const offer = !d && !near ? arriveOffer(st) : null;
+    bar.hidden = !d && !near && !offer;
+    $('#dateNo').hidden = !offer;
+    if (offer) {
+      const info = `📍 ${offer.place}`;
+      if ($('#dateInfo').textContent !== info) $('#dateInfo').textContent = info;
+      if ($('#dateNext').textContent !== '當約會開始') $('#dateNext').textContent = '當約會開始';
+      $('#dateNext').disabled = S.busy.has(S.active) || !!st.pending;
+    }
     if (near) {
       const w = S.busy.has(S.active) || !!st.pending || st.near.leaving;
       if ($('#dateInfo').textContent !== '🏠 你哋喺埋一齊') $('#dateInfo').textContent = '🏠 你哋喺埋一齊';
@@ -570,6 +579,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     if (why) return openSheet('出街', `<p class="note">${esc(why)}</p>`);
     const p = presence(c, st);
     endNear(st); // 開正式約會
+    if (st.arrive?.at) st.arrive.at = 0;
     if (!startDateNow(st, { ...x, doing: p.status === 'busy' ? p.activity : '' })) return;
     store.saveChar(c.id);
     closeSheet();
@@ -866,6 +876,7 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
     const hint = detectStatusHint(msg.text, now);
     if (hint) st.userHint = hint; // 只有呢個角色知道
     const p0 = presence(c, st);
+    arriveInput(st, m.type === 'text' ? m.text : '', now);
     const near = m.type === 'text' ? nearInput(st, m.text, (p0.near || p0).status, now) : nearOn(st, now) ? nearInput(st, '', 'online', now) : '';
     if (near === 'on' || near === 'steal') for (const x of CHARACTERS) if (x.id !== id && nearOn(store.chars[x.id])) { endNear(store.chars[x.id]); store.saveChar(x.id); } // 冇分身術
     schedulePending(c, st);
@@ -1721,7 +1732,10 @@ import { dueSpecial, markSpecialDone, ritualSummary, expireStatus, detectStatusH
       renderChips();
     };
     $('#chipBtn').onclick = () => { S.chipsOpen = !S.chipsOpen; renderChips(); };
+    $('#dateNo').onclick = () => { clearArrive(store.chars[S.active]); store.saveChar(S.active); renderDateBar(); };
     $('#dateNext').onclick = () => {
+      const offer = arriveOffer(ensureTogether(store.chars[S.active]));
+      if (offer) return goDate(offer);
       const st = store.chars[S.active];
       if (nearOn(st)) { if (!st.pending && !S.busy.has(S.active)) send('我走先喇'); return; }
       if (st.pending || S.busy.has(S.active) || !continueDate(st)) return;

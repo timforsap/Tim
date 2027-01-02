@@ -24,6 +24,7 @@ import { seasonDue, seasonPrompt, applySeason, seasonNotes } from './lib/season.
 import { staleDue, stalePrompt, applyStale, staleNotes, addJoke } from './lib/stale.js';
 import { pingNotes, applyPing, pingsAt, PING_FORMAT } from './lib/ping.js';
 import { selfieNotes } from './lib/selfie.js';
+import { applyArrive, ARRIVE_FORMAT } from './lib/arrive.js';
 import { curiousNotes, applyCurious, CURIOUS_FORMAT } from './lib/curious.js';
 import { openNotes, applyOpen } from './lib/open.js';
 import { gagNotes } from './lib/gag.js';
@@ -96,6 +97,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   "revealed_secret_index": -1（今次講咗，或者對話紀錄見到你其實已經講過嗰個未填嘅秘密，就填編號）,
   "opened_up": "你今次講咗自己咩小心事，一句；冇就空",
   ${CURIOUS_FORMAT}
+  ${ARRIVE_FORMAT}
   "inside_joke": "",
   "user_photo_description": "如果用戶最新訊息係相，客觀描述相入面有咩；否則空"
 }`;
@@ -334,6 +336,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   const told = st.revealedSecrets.length;
   const si = Number(out.revealed_secret_index);
   if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && atLeast(st, c.inner.secrets[si].minAffinity)) st.revealedSecrets.push(si);
+  if (count) applyArrive(c, st, out.arrived, { mode, said: all.filter((m) => m.role === 'user' && m.type === 'text' && m.readAt === readAt).map((m) => m.text) });
   if (count) applyCurious(c, st, out, store.user, { mode, busy: !!card || !!newCard || !!usedNote });
   applyOpen(c, st, out, { secretBefore: told, mode });
   applyBox(c, st, out, all, { mode });

@@ -301,6 +301,8 @@ h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px;
 .datebar[hidden] { display: none; }
 .datebar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .datebar button { font: inherit; font-weight: 600; min-height: 40px; padding: 6px 14px; border: 0; border-radius: 999px; background: var(--accent); color: #0f1417; cursor: pointer; }
+.datebar button.no { min-width: 40px; padding: 6px; background: transparent; color: var(--muted); }
+.datebar button[hidden] { display: none; }
 .datebar button:disabled { opacity: .5; cursor: default; }
 
 /* 未 send 嘅相 */
