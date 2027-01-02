@@ -24,6 +24,7 @@ import { seasonDue, seasonPrompt, applySeason, seasonNotes } from './lib/season.
 import { staleDue, stalePrompt, applyStale, staleNotes, addJoke } from './lib/stale.js';
 import { pingNotes, applyPing, pingsAt, PING_FORMAT } from './lib/ping.js';
 import { selfieNotes } from './lib/selfie.js';
+import { curiousNotes, applyCurious, CURIOUS_FORMAT } from './lib/curious.js';
 import { openNotes, applyOpen } from './lib/open.js';
 import { gagNotes } from './lib/gag.js';
 import { boxNotes, applyBox, fillDue, fillMsgs, fillPrompt, applyFill, BOX_FORMAT } from './lib/box.js';
@@ -94,6 +95,7 @@ const REPLY_FORMAT = `淨係回覆一個 JSON object，冇其他文字。格式�
   "thread_notes": [{"thread_title": "故事線名", "note": "新發展", "user_advice": "用戶俾嘅意見，冇就空"}],
   "revealed_secret_index": -1（今次講咗，或者對話紀錄見到你其實已經講過嗰個未填嘅秘密，就填編號）,
   "opened_up": "你今次講咗自己咩小心事，一句；冇就空",
+  ${CURIOUS_FORMAT}
   "inside_joke": "",
   "user_photo_description": "如果用戶最新訊息係相，客觀描述相入面有咩；否則空"
 }`;
@@ -143,6 +145,7 @@ export async function generateReply(store, charId, mode, images, extra = {}) {
       { key: 'glow', label: '餘韻', text: glowNotes(c, st, { msgs, mode, card, user: store.user }) },
       { key: 'sweet', label: '撒嬌同情話', text: sweetNotes(c, st, { msgs, mode, card: card || extra.ask, seed: extra.seed || usedNote, user: store.user, busy: !!stealState(st) || !!tensionState(c, st, { msgs, mode, card, user: store.user }) || !!glowState(c, st, { msgs, mode, card, user: store.user }) }) },
       { key: 'open', label: '心事', text: openNotes(c, st, mode) },
+      { key: 'curious', label: '想知你多啲', text: curiousNotes(c, st, store.user, { mode, busy: !!card || !!extra.ask || !!extra.seed || !!usedNote }) },
       { key: 'pastcue', label: '以前嘅事', text: mode === 'proactive' ? '' : pastCue(c, st, msgs) },
       { key: 'together', label: '約會同地方', text: togetherNotes(c, ensureTogether(st), store.user), cap: true },
       { key: 'box', label: '盒仔', text: boxNotes(c, st, { mode: liveDate(st) || stealOn(st) ? 'live' : mode, msgs }) },
@@ -331,6 +334,7 @@ function applyReply(store, c, st, out, { mode, lastUser, start, allowLeave, msgs
   const told = st.revealedSecrets.length;
   const si = Number(out.revealed_secret_index);
   if (Number.isInteger(si) && si >= 0 && si < c.inner.secrets.length && !st.revealedSecrets.includes(si) && atLeast(st, c.inner.secrets[si].minAffinity)) st.revealedSecrets.push(si);
+  if (count) applyCurious(c, st, out, store.user, { mode, busy: !!card || !!newCard || !!usedNote });
   applyOpen(c, st, out, { secretBefore: told, mode });
   applyBox(c, st, out, all, { mode });
   if (out.inside_joke) st.insideJokes = addJoke(st.insideJokes, out.inside_joke);
